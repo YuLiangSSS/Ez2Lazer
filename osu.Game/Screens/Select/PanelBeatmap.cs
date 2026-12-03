@@ -20,6 +20,8 @@ using osu.Game.Beatmaps.Drawables;
 using osu.Game.EzOsuGame.Analysis;
 using osu.Game.EzOsuGame.Beatmaps;
 using osu.Game.EzOsuGame.Configuration;
+using osu.Game.EzOsuGame.Skills;
+using osu.Game.EzOsuGame.Skills.Dan;
 using osu.Game.EzOsuGame.Skills.SSR;
 using osu.Game.EzOsuGame.UI;
 using osu.Game.EzOsuGame.UserInterface;
@@ -69,7 +71,10 @@ namespace osu.Game.Screens.Select
         private EzDisplaySkillsDan ezDisplaySkillsDan = null!;
 
         private IBindable<EzAnalysisResult>? ezAnalysisBindable;
+        private IBindable<EzChartDanVerdict?>? chartDanBindable;
+        private IBindable<EzSkillTag[]>? skillTagBindable;
         private CancellationTokenSource? ezAnalysisCancellationSource;
+        private bool readoutsWereVisible;
 
         private Bindable<bool>? ezAnalysisFilter;
         private Bindable<string>? analysisSystemSelection;
@@ -335,9 +340,9 @@ namespace osu.Game.Screens.Select
             void updateStarFilterIcon()
             {
                 // Mirrors the system sorting and grouping read from; the panel's own stars stay official.
-                bool useSunnyMetric = EzRulesetReadout.Selected(ruleset.Value?.OnlineID ?? -1)?.Id == EzRulesetReadout.SUNNY;
+                bool useSsrMetric = EzRulesetReadout.Selected(ruleset.Value?.OnlineID ?? -1)?.Rating == EzAnalysisSystem.SSR;
 
-                starCounter.Icon = useSunnyMetric
+                starCounter.Icon = useSsrMetric
                     ? FontAwesome.Solid.Moon
                     : FontAwesome.Solid.Star;
             }
@@ -352,9 +357,6 @@ namespace osu.Game.Screens.Select
                     updateEzDisplay();
             });
             ezAnalysisFilter.BindValueChanged(_ => updateStarFilterIcon(), true);
-
-            // Only the selected card runs the live chart-skill recheck; the rest read the session cache.
-            Selected.BindValueChanged(s => ezDisplayTag.Selected = s.NewValue, true);
         }
 
         protected override void PrepareForUse()
@@ -374,8 +376,7 @@ namespace osu.Game.Screens.Select
             updateKeyCount();
 
             resetEzDisplay();
-            ezDisplaySkillsDan.Beatmap = beatmap;
-            ezDisplayTag.Beatmap = beatmap;
+            ezDisplayTag.SetBeatmapMetadata(beatmap);
 
             updateEzDisplay();
 
@@ -455,11 +456,17 @@ namespace osu.Game.Screens.Select
             ezAnalysisCancellationSource?.Dispose();
             ezAnalysisCancellationSource = null;
 
+            chartDanBindable?.UnbindAll();
+            chartDanBindable = null;
+            skillTagBindable?.UnbindAll();
+            skillTagBindable = null;
+
             if (!resetDisplay)
                 return;
 
-            ezDisplaySkillsDan.Beatmap = null;
-            ezDisplayTag.Beatmap = null;
+            ezDisplaySkillsDan.ApplyChartDan(null);
+            ezDisplayTag.SetBeatmapMetadata(null);
+            ezDisplayTag.SetSkillTags([]);
             scratchText = null;
 
             displaySR.Current.Value = null;
@@ -491,10 +498,9 @@ namespace osu.Game.Screens.Select
 
         private void updateKPS(EzAnalysisResult ezAnalysisResult)
         {
-            if (Item == null)
+            if (Item == null || Item.IsVisible != true)
                 return;
 
-            // L3 may finish before KPS is ready under mods; star/pp pills still need the live cache entry.
             updateEzDisplay();
 
             if (!EzSongSelectAnalysisDisplay.ShouldApplyPanelKpsUpdate(ezAnalysisResult, mods.Value))
@@ -532,6 +538,20 @@ namespace osu.Game.Screens.Select
 
             ezAnalysisBindable = ezAnalysisCache.GetBindableAnalysis(beatmap, ezAnalysisCancellationSource.Token, SongSelect.DIFFICULTY_CALCULATION_DEBOUNCE);
             ezAnalysisBindable.BindValueChanged(result => updateKPS(result.NewValue), true);
+
+            chartDanBindable = ezAnalysisCache.GetBindableChartDan(beatmap, ezAnalysisCancellationSource.Token);
+            chartDanBindable.BindValueChanged(verdict =>
+            {
+                if (Item?.IsVisible == true)
+                    ezDisplaySkillsDan.ApplyChartDan(verdict.NewValue);
+            }, true);
+
+            skillTagBindable = ezAnalysisCache.GetBindableSkillTags(beatmap, ezAnalysisCancellationSource.Token);
+            skillTagBindable.BindValueChanged(tags =>
+            {
+                if (Item?.IsVisible == true)
+                    ezDisplayTag.SetSkillTags(tags.NewValue);
+            }, true);
         }
 
         private void computeStarRating()
@@ -565,11 +585,27 @@ namespace osu.Game.Screens.Select
             updateEzDisplay();
         }
 
+        private void applyHeldReadouts()
+        {
+            if (starDifficultyBindable != null)
+                applyPanelDifficulty(starDifficultyBindable.Value);
+
+            if (ezAnalysisBindable != null)
+                updateKPS(ezAnalysisBindable.Value);
+
+            if (chartDanBindable != null)
+                ezDisplaySkillsDan.ApplyChartDan(chartDanBindable.Value);
+
+            if (skillTagBindable != null)
+                ezDisplayTag.SetSkillTags(skillTagBindable.Value);
+        }
+
         protected override void Update()
         {
             base.Update();
 
-            if (Item?.IsVisible != true)
+            // Item is cleared as soon as the carousel releases the panel, before the fade returns it to the pool.
+            if (Item == null)
             {
                 starDifficultyCancellationSource?.Cancel();
                 starDifficultyCancellationSource?.Dispose();
@@ -579,6 +615,13 @@ namespace osu.Game.Screens.Select
                 ezAnalysisCancellationSource?.Dispose();
                 ezAnalysisCancellationSource = null;
             }
+
+            bool visible = Item?.IsVisible == true;
+
+            if (visible && !readoutsWereVisible)
+                applyHeldReadouts();
+
+            readoutsWereVisible = visible;
 
             // Dirty hack to make sure we don't take up spacing in parent fill flow when not displaying a rank.
             // I can't find a better way to do this.

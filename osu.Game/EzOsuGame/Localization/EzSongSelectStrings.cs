@@ -41,6 +41,25 @@ namespace osu.Game.EzOsuGame.Localization
             "移除交集",
             "Remove intersection");
 
+        public static readonly LocalisableString SORT_DIRECTION = new EzLocalizationManager.EzLocalisableString("排序方向", "Sort direction");
+
+        public static readonly LocalisableString SORT_DIRECTION_ASCENDING = new EzLocalizationManager.EzLocalisableString("升序", "Ascending");
+
+        public static readonly LocalisableString SORT_DIRECTION_DESCENDING = new EzLocalizationManager.EzLocalisableString("降序", "Descending");
+
+        public static readonly LocalisableString LEADERBOARD_MOD_FILTER = new EzLocalizationManager.EzLocalisableString("高差异模组类别", "High-difference mod categories");
+        public static readonly LocalisableString LEADERBOARD_MOD_FILTER_EXACT = new EzLocalizationManager.EzLocalisableString("原版匹配", "Original matching");
+        public static readonly LocalisableString LEADERBOARD_MOD_FILTER_RATE = new EzLocalizationManager.EzLocalisableString("变速", "Rate");
+        public static readonly LocalisableString LEADERBOARD_MOD_FILTER_DIFFICULTY = new EzLocalizationManager.EzLocalisableString("难度", "Difficulty");
+        public static readonly LocalisableString LEADERBOARD_MOD_FILTER_CONVERSION = new EzLocalizationManager.EzLocalisableString("谱面转换", "Conversion");
+        public static readonly LocalisableString LEADERBOARD_MOD_FILTER_ALL = new EzLocalizationManager.EzLocalisableString("全部已选模组", "All selected mods");
+        public static readonly LocalisableString LEADERBOARD_FILTERED_ONLINE_SAMPLE = new EzLocalizationManager.EzLocalisableString(
+            "在线筛选仅覆盖服务器返回的成绩样本，且无法筛选判定模式。",
+            "Online filtering only applies to the returned score sample, and cannot filter by judgement mode.");
+        public static readonly LocalisableString LEADERBOARD_NO_MATCHING_SAMPLE_SCORES = new EzLocalizationManager.EzLocalisableString(
+            "返回的成绩样本中没有符合条件的成绩。",
+            "No matching scores were found in the returned sample.");
+
         public static readonly LocalisableString SKILL_AXIS = new EzLocalizationManager.EzLocalisableString(
             "技能轴",
             "Skill axis");

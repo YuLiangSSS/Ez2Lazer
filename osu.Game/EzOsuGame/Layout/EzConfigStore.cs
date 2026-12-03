@@ -12,6 +12,7 @@ using osu.Framework.Platform;
 using osu.Game.EzOsuGame.Edit.Settings;
 using osu.Game.EzOsuGame.Mods;
 using osu.Game.EzOsuGame.Overlays.Preview;
+using osu.Game.EzOsuGame.Scoring;
 
 namespace osu.Game.EzOsuGame.Layout
 {
@@ -38,11 +39,14 @@ namespace osu.Game.EzOsuGame.Layout
 
         public BeatmapEditorSettings BeatmapEditor { get; }
 
+        internal LeaderboardModImpactUnit ModImpactUnit { get; }
+
         private readonly EzModLayoutDocument modLayout = new EzModLayoutDocument();
 
         public EzConfigStore(Storage gameStorage)
         {
             storage = gameStorage.GetStorageForDirectory(EzModifyPath.CONFIG_ROOT_PATH);
+            ModImpactUnit = LeaderboardModImpactUnit.Load(storage);
             PreviewManiaSettings = new EzPreviewManiaSettings();
             BeatmapEditor = new BeatmapEditorSettings();
             reloadPreview();
@@ -87,11 +91,22 @@ namespace osu.Game.EzOsuGame.Layout
 
         public EzModSelectLayoutMode ModSelectLayoutMode => GetModLayoutDocument().LayoutMode;
 
+        public EzModSelectDensityMode ModSelectDensityMode => GetModLayoutDocument().DensityMode;
+
         public void SaveModSelectLayoutMode(EzModSelectLayoutMode mode)
         {
             lock (saveLock)
             {
                 modLayout.LayoutMode = mode;
+                writeText(EzModLayoutDocument.FILENAME, JsonConvert.SerializeObject(modLayout, json_settings));
+            }
+        }
+
+        public void SaveModSelectDensityMode(EzModSelectDensityMode mode)
+        {
+            lock (saveLock)
+            {
+                modLayout.DensityMode = mode;
                 writeText(EzModLayoutDocument.FILENAME, JsonConvert.SerializeObject(modLayout, json_settings));
             }
         }
@@ -156,6 +171,7 @@ namespace osu.Game.EzOsuGame.Layout
 
                     modLayout.ColumnShear = loaded.ColumnShear;
                     modLayout.LayoutMode = loaded.LayoutMode == EzModSelectLayoutMode.Vertical ? EzModSelectLayoutMode.Vertical : EzModSelectLayoutMode.Horizontal;
+                    modLayout.DensityMode = loaded.DensityMode == EzModSelectDensityMode.Compact ? EzModSelectDensityMode.Compact : EzModSelectDensityMode.Expanded;
                     modLayout.Rulesets = loaded.Rulesets;
                 }
                 catch (Exception ex)

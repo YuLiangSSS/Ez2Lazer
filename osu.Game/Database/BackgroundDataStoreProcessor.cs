@@ -229,23 +229,26 @@ namespace osu.Game.Database
 
             try
             {
-                while (true)
+                using (skillProvider.DeferSongSelectSkillFilterNotifications())
                 {
-                    try
+                    while (true)
                     {
-                        if (forceAll)
-                            clearEzRealmMetadata(scope);
+                        try
+                        {
+                            if (forceAll)
+                                clearEzRealmMetadata(scope);
 
-                        runEzRealmMetadataBackfill(scope);
-                    }
-                    catch (Exception e)
-                    {
-                        // A failing scope must not strand the ones deferred behind it.
-                        Logger.Log($"Ez Realm metadata backfill failed: {e}");
-                    }
+                            runEzRealmMetadataBackfill(scope);
+                        }
+                        catch (Exception e)
+                        {
+                            // A failing scope must not strand the ones deferred behind it.
+                            Logger.Log($"Ez Realm metadata backfill failed: {e}");
+                        }
 
-                    if (!finishEzRealmMetadataBackfillOrTakeDeferred(out scope, out forceAll))
-                        return;
+                        if (!finishEzRealmMetadataBackfillOrTakeDeferred(out scope, out forceAll))
+                            return;
+                    }
                 }
             }
             finally
@@ -598,12 +601,16 @@ namespace osu.Game.Database
                     // Run Ez Realm backfill before official star population so it is not blocked for long periods.
                     if (tryBeginEzRealmMetadataBackfill())
                     {
+                        beginEzRealmMaintenancePrepNotification();
+
                         try
                         {
-                            runEzRealmMetadataBackfill();
+                            using (skillProvider.DeferSongSelectSkillFilterNotifications())
+                                runEzRealmMetadataBackfill();
                         }
                         finally
                         {
+                            finishEzRealmMaintenancePrepNotification();
                             endEzRealmMetadataBackfill();
                         }
                     }
@@ -617,8 +624,7 @@ namespace osu.Game.Database
 
                     // The backfill above fills the official pair when Official is in its scope. This call covers the
                     // case where it was not (a deferred or narrower pass), and is a query-only no-op otherwise.
-                    populateOfficialBaselines();
-                    populateMissingMultiSystemBaselines();
+                    populateUpstreamAnalysis();
                     processOnlineBeatmapSetsWithNoUpdate();
                     // Note that the previous method will also update these on a fresh run.
                     processBeatmapsWithMissingObjectCounts();
@@ -707,9 +713,9 @@ namespace osu.Game.Database
             }
         }
 
-        private void runEzRealmMetadataBackfill() => runEzRealmMetadataBackfill(EzAnalysisSystem.All);
+        private void runEzRealmMetadataBackfill() => runEzRealmMetadataBackfill(EzAnalysisSystem.All, isStartup: true);
 
-        private void runEzRealmMetadataBackfill(EzAnalysisSystem scope)
+        private void runEzRealmMetadataBackfill(EzAnalysisSystem scope, bool isStartup = false)
         {
             EzStartupTrace.Log($"BDSP EzRealm backfill begin scope={scope}");
 
@@ -747,16 +753,13 @@ namespace osu.Game.Database
 
                 if (sunnyFillFinished && !populateMissingSunnySrSkillAxes())
                     Logger.Log("Sunny SR4 skill axis pass did not finish; remaining charts are picked up next launch.");
-
-                if (sunnyFillFinished)
-                    populateMissingMultiSystemBaselines();
             }
 
             if (scope.HasFlag(EzAnalysisSystem.KeyPattern) && !populateMissingKeyPatternAxes())
                 Logger.Log("KeyPattern axis pass did not finish; remaining charts are picked up next launch.");
 
             if (scope.HasFlag(EzAnalysisSystem.Official))
-                populateOfficialBaselines();
+                populateUpstreamAnalysis();
 
             if (scope.HasFlag(EzAnalysisSystem.MetadataTags))
                 populateMissingBeatmapTagFlags();
@@ -785,7 +788,7 @@ namespace osu.Game.Database
                 // stale by every later pass, so a cancelled pass resumes on the rows still missing.
                 retireExpiredChainSystems(scope, out bool stagedMinaUpstream, out bool stagedCsiUpstream);
 
-                if (!runChartChainBackfill(scope, sunnyFillFinished, stagedMinaUpstream, stagedCsiUpstream))
+                if (!runChartChainBackfill(scope, sunnyFillFinished, stagedMinaUpstream, stagedCsiUpstream, isStartup))
                     Logger.Log("Chart chain backfill did not finish; downstream rows stay until the upstream pass completes.");
             }
 
@@ -817,7 +820,7 @@ namespace osu.Game.Database
         /// <summary>
         /// Runs the chart chain, staging downstream retirement until the upstream stage that forced it has finished.
         /// </summary>
-        private bool runChartChainBackfill(EzAnalysisSystem scope, bool sunnyFillFinished, bool stagedMinaUpstream, bool stagedCsiUpstream)
+        private bool runChartChainBackfill(EzAnalysisSystem scope, bool sunnyFillFinished, bool stagedMinaUpstream, bool stagedCsiUpstream, bool isStartup)
         {
             EzChartChainBackfillScope.Resolve(scope, out bool runMsd, out bool runCsi, out bool runDan, out bool runPpp, out _);
 
@@ -826,7 +829,7 @@ namespace osu.Game.Database
 
             if (stagedMinaUpstream)
             {
-                if (!populateChartChainStages(msd: true, csi: false, ppp: false, dan: false))
+                if (!populateChartChainStages(msd: true, csi: false, ppp: false, dan: false, isStartup: isStartup))
                     return false;
 
                 if (skillStore.DownstreamAwaitingReset(EzAnalysisSystem.Mina) && shouldResetDownstreamAfterUpstreamFill(scope, EzAnalysisSystem.Mina))
@@ -837,12 +840,12 @@ namespace osu.Game.Database
                 if (scope.HasFlag(EzAnalysisSystem.SSR) && !sunnyFillFinished)
                     runDan = false;
 
-                return populateChartChainStages(msd: false, csi: runCsi, ppp: runPpp, dan: runDan);
+                return populateChartChainStages(msd: false, csi: runCsi, ppp: runPpp, dan: runDan, isStartup: isStartup);
             }
 
             if (stagedCsiUpstream)
             {
-                if (!populateChartChainStages(msd: runMsd, csi: true, ppp: false, dan: false))
+                if (!populateChartChainStages(msd: runMsd, csi: true, ppp: false, dan: false, isStartup: isStartup))
                     return false;
 
                 if (skillStore.DownstreamAwaitingReset(EzAnalysisSystem.CSI) && shouldResetDownstreamAfterUpstreamFill(scope, EzAnalysisSystem.CSI))
@@ -853,20 +856,21 @@ namespace osu.Game.Database
                 if (scope.HasFlag(EzAnalysisSystem.SSR) && !sunnyFillFinished)
                     runDan = false;
 
-                return populateChartChainStages(msd: false, csi: false, ppp: runPpp, dan: runDan);
+                return populateChartChainStages(msd: false, csi: false, ppp: runPpp, dan: runDan, isStartup: isStartup);
             }
 
-            return populateChartChainStages(msd: runMsd, csi: runCsi, ppp: runPpp, dan: runDan);
+            return populateChartChainStages(msd: runMsd, csi: runCsi, ppp: runPpp, dan: runDan, isStartup: isStartup);
         }
 
-        private bool populateChartChainStages(bool msd, bool csi, bool ppp, bool dan)
+        private bool populateChartChainStages(bool msd, bool csi, bool ppp, bool dan, bool isStartup = false)
         {
             return populateChartChain(
                 skillStore.CollectChartChainState("BDSP"),
                 csi: csi,
                 msd: msd,
                 ppp: ppp,
-                dan: dan);
+                dan: dan,
+                isStartup: isStartup);
         }
 
         private void clearEzRealmMetadata(EzAnalysisSystem scope)
@@ -1031,7 +1035,7 @@ namespace osu.Game.Database
                     if (b.BeatmapSet == null)
                         continue;
 
-                    if (b.EzRatingData.SunnySR >= 0)
+                    if (b.EzRatingData.SunnySR >= 0 && b.EzRatingData.SunnyPP >= 0)
                         continue;
 
                     if (!EzSSRUnit.SupportsRuleset(b.Ruleset.OnlineID))
@@ -1046,7 +1050,7 @@ namespace osu.Game.Database
             if (beatmapIds.Count == 0)
                 return (true, 0);
 
-            Logger.Log($"Found {beatmapIds.Count} beatmaps which require SunnyStarRating reprocessing.");
+            Logger.Log($"Found {beatmapIds.Count} beatmaps which require Sunny SR / PP processing.");
 
             var notification = showProgressNotification(beatmapIds.Count,
                 EzAnalysisNotificationStrings.SUNNY_RUNNING,
@@ -1111,7 +1115,7 @@ namespace osu.Game.Database
         /// DTO-only (Mina → CSI → Dan → PP+ in memory, no per-stage Realm writes). A single writer commits batches
         /// of 50; CSI live cache and ChartDan session invalidate after each batch flush.
         /// </remarks>
-        private bool populateChartChain(EzChartChainState chain, bool csi, bool msd, bool ppp, bool dan)
+        private bool populateChartChain(EzChartChainState chain, bool csi, bool msd, bool ppp, bool dan, bool isStartup)
         {
             HashSet<Guid> pppDebt = ppp ? skillStore.CollectPppChartDebt().ToHashSet() : new HashSet<Guid>();
 
@@ -1142,9 +1146,11 @@ namespace osu.Game.Database
             Logger.Log(
                 $"Found {work.Count} beatmaps which require chart chain reprocessing ({describeChartStages(csi, msd, ppp, dan)}; Mina v{EzMinaEngine.VERSION}, CSI v{EzCSIEngine.VERSION}, Dan v{EzDanEngine.VERSION}).");
 
+            bool hasCsiWork = csi && work.Any(item => item.Hash != null && chain.ChartSkillInfoOwed.Contains(item.Hash));
             var notification = showProgressNotification(work.Count,
-                EzAnalysisNotificationStrings.ChartChainRunning(msd, csi, dan, ppp),
-                EzAnalysisNotificationStrings.ChartChainCompleted(msd, csi, dan, ppp));
+                EzAnalysisNotificationStrings.ChartChainRunning(msd, hasCsiWork, dan, ppp),
+                EzAnalysisNotificationStrings.ChartChainCompleted(msd, hasCsiWork, dan, ppp),
+                isCritical: isStartup && hasCsiWork);
 
             EzChartChainApplyFlags stageFlags = EzChartChainApplyFlags.None;
 
@@ -1177,13 +1183,12 @@ namespace osu.Game.Database
 
             EzChartChainMaintenanceResult? computeChartChain((Guid Id, string? Hash) item, BeatmapInfo beatmap)
             {
-                bool stageFailed = false;
                 bool msdWritten = false;
                 EzMinaMaintenanceSection? mina = null;
                 EzCsiMaintenanceSection? csiSection = null;
                 IBeatmap? sharedPlayable = null;
 
-                if (msd && item.Hash != null && chain.MsdOwed.Contains(item.Hash))
+                if (msd && item.Hash != null && chain.MsdWorkOwed.Contains(item.Hash))
                 {
                     mina = ezBeatmapMinaComputer.TryCompute(beatmap);
 
@@ -1194,9 +1199,6 @@ namespace osu.Game.Database
                             break;
 
                         case EzMinaMaintenanceSection.TransientFailure:
-                            if (skillStore.GetBeatmapSystemState(item.Hash, EzAnalysisSystem.Mina) != EzSkillRowState.Unrateable)
-                                stageFailed = true;
-
                             break;
                     }
                 }
@@ -1204,9 +1206,6 @@ namespace osu.Game.Database
                 if (csi && item.Hash != null && chain.ChartSkillInfoOwed.Contains(item.Hash))
                 {
                     csiSection = ezCSIUnit.TryCompute(beatmap, mina, chartChainPass: true);
-
-                    if (csiSection is EzCsiMaintenanceSection.TransientFailure)
-                        stageFailed = true;
                 }
 
                 EzDanMaintenanceSection? danSection = null;
@@ -1228,9 +1227,6 @@ namespace osu.Game.Database
                     }
 
                     danSection = chartDanUnit.TryComputeFromInputs(beatmap, mina, csiSection, allowStoredMina, sharedPlayable);
-
-                    if (danSection is EzDanMaintenanceSection.TransientFailure)
-                        stageFailed = true;
                 }
 
                 EzPppMaintenanceSection? pppSection = null;
@@ -1238,13 +1234,7 @@ namespace osu.Game.Database
                 if (ppp && pppDebt.Contains(item.Id))
                 {
                     pppSection = ezBeatmapPPPComputer.TryCompute(beatmap);
-
-                    if (pppSection is EzPppMaintenanceSection.TransientFailure)
-                        stageFailed = true;
                 }
-
-                if (stageFailed)
-                    return null;
 
                 bool invalidate = EzChartChainMaintenanceResult.ComputeRequiresBeatmapCacheInvalidate(mina, pppSection);
 
@@ -1268,7 +1258,7 @@ namespace osu.Game.Database
 
                 if (msd)
                 {
-                    foreach (string hash in chain.MsdOwed)
+                    foreach (string hash in chain.MsdWorkOwed)
                         yield return hash;
                 }
 
@@ -1426,7 +1416,7 @@ namespace osu.Game.Database
         /// loaded is stamped with zero (see <see cref="EzRatingWriter.MarkProcessingFailed"/>) so the next automatic
         /// pass skips it; a manual force rebuild clears back to <c>-1</c> and retries.
         /// </remarks>
-        private void populateOfficialBaselines()
+        private void populateUpstreamAnalysis()
         {
             HashSet<Guid> beatmapIds = new HashSet<Guid>();
 
@@ -1485,135 +1475,6 @@ namespace osu.Game.Database
                 ((IWorkingBeatmapCache)beatmapManager).Invalidate(beatmap);
                 return true;
             }
-        }
-
-        /// <summary>
-        /// Fills Sunny pp and Mina star convenience columns from values that are already stored elsewhere.
-        /// </summary>
-        /// <remarks>
-        /// Only charts that are missing a column <em>and</em> already hold its source are selected: Sunny pp needs a
-        /// stored Sunny star, Mina star needs a stored Mina overall axis. Charts with neither source are left alone
-        /// (they are not "failed" - there is simply nothing this pass can write), so they do not reappear as a full
-        /// library workload on every launch. PP+ columns are owned by the PP+ stage and are not filled here.
-        /// </remarks>
-        private void populateMissingMultiSystemBaselines()
-        {
-            var candidates = collectMultiSystemBaselineCandidates();
-
-            if (candidates.Count == 0)
-                return;
-
-            Logger.Log($"Found {candidates.Count} beatmaps which require Sunny pp / Mina star baseline fill.");
-
-            var notification = showProgressNotification(candidates.Count,
-                EzAnalysisNotificationStrings.BASELINE_RUNNING,
-                EzAnalysisNotificationStrings.BASELINE_COMPLETED);
-
-            ChartBatchResult batch = runChartBatch(candidates, processBaseline, notification);
-
-            completeNotification(notification, batch.Processed, candidates.Count, batch.Failed);
-
-            bool processBaseline((Guid Id, string Hash, bool NeedSunnyPp, bool NeedMinaSr) candidate)
-            {
-                var beatmap = realmAccess.Run(r => r.Find<BeatmapInfo>(candidate.Id)?.Detach());
-
-                if (beatmap == null)
-                    return false;
-
-                double sunnyPp = -1;
-                double minaSr = -1;
-
-                if (candidate.NeedSunnyPp)
-                    sunnyPp = EzAnalysisComputation.ComputeBaselineSunnyPerformancePointsForRealm(beatmapManager, beatmap, CancellationToken.None);
-
-                if (candidate.NeedMinaSr)
-                {
-                    var minaRows = skillStore.GetBeatmapSkills(candidate.Hash, EzAnalysisSystem.Mina);
-
-                    if (minaRows.TryGetValue(EzMinaSkillAxis.Overall.ToMetaId(), out double storedMina) && storedMina > 0)
-                        minaSr = EzMinaStarRatingScale.ToStarRating(storedMina);
-                }
-
-                bool wrote = false;
-
-                realmAccess.Write(r =>
-                {
-                    if (r.Find<BeatmapInfo>(candidate.Id) is not BeatmapInfo liveBeatmapInfo)
-                        return;
-
-                    if (sunnyPp >= 0)
-                    {
-                        EzRatingWriter.WritePP(liveBeatmapInfo, EzAnalysisSystem.SSR, sunnyPp);
-                        wrote = true;
-                    }
-
-                    if (minaSr >= 0)
-                    {
-                        EzRatingWriter.WriteSR(liveBeatmapInfo, EzAnalysisSystem.Mina, minaSr);
-                        wrote = true;
-                    }
-                });
-
-                if (!wrote)
-                    return false;
-
-                ((IWorkingBeatmapCache)beatmapManager).Invalidate(beatmap);
-                return true;
-            }
-        }
-
-        /// <summary>
-        /// Charts that are missing a baseline column whose source is already stored.
-        /// </summary>
-        private List<(Guid Id, string Hash, bool NeedSunnyPp, bool NeedMinaSr)> collectMultiSystemBaselineCandidates()
-        {
-            var provisional = new List<(Guid Id, string Hash, bool NeedSunnyPp, bool NeedMinaSr)>();
-
-            realmAccess.Run(r =>
-            {
-                foreach (var b in r.All<BeatmapInfo>().Where(b => b.BeatmapSet != null))
-                {
-                    // Mina overall is resolved in bulk below; here only remember charts that still lack MinaSR.
-                    bool maybeMina = b.EzRatingData.MinaSR < 0;
-                    bool needSunnyPp = b.EzRatingData.SunnyPP < 0 && b.EzRatingData.SunnySR > 0;
-
-                    if (!needSunnyPp && !maybeMina)
-                        continue;
-
-                    provisional.Add((b.ID, b.Hash, needSunnyPp, maybeMina));
-                }
-            });
-
-            if (provisional.Count == 0)
-                return provisional;
-
-            string overallId = EzMinaSkillAxis.Overall.ToMetaId();
-            var minaSkills = skillStore.GetBeatmapSkillsForHashes(
-                provisional.Where(p => p.NeedMinaSr).Select(p => p.Hash),
-                EzAnalysisSystem.Mina);
-
-            var candidates = new List<(Guid Id, string Hash, bool NeedSunnyPp, bool NeedMinaSr)>(provisional.Count);
-
-            foreach (var p in provisional)
-            {
-                double? minaOverall = null;
-
-                if (p.NeedMinaSr
-                    && minaSkills.TryGetValue(p.Hash, out var skills)
-                    && skills.TryGetValue(overallId, out double overall))
-                {
-                    minaOverall = overall;
-                }
-
-                bool needMinaSr = p.NeedMinaSr && minaOverall is double axis && axis > 0;
-
-                if (!p.NeedSunnyPp && !needMinaSr)
-                    continue;
-
-                candidates.Add((p.Id, p.Hash, p.NeedSunnyPp, needMinaSr));
-            }
-
-            return candidates;
         }
 
         private void processOnlineBeatmapSetsWithNoUpdate()
@@ -2697,6 +2558,14 @@ namespace osu.Game.Database
 
                     ezCSIUnit.InvalidateSubjectsAfterBatch(batchResult.CsiInvalidationHashes);
 
+                    if (batchCopy.Any(static item =>
+                            item.Result?.Mina is EzMinaMaintenanceSection.Vector or EzMinaMaintenanceSection.Unrateable
+                            || item.Result?.Csi is EzCsiMaintenanceSection.Unavailable or EzCsiMaintenanceSection.Computed
+                            || item.Result?.Ppp is EzPppMaintenanceSection.Skills))
+                    {
+                        skillProvider.InvalidateSongSelectSkillFilters();
+                    }
+
                     foreach (string hash in batchResult.CsiTransientMissHashes)
                         ezCSIUnit.RecordSessionMissAfterCommit(hash);
 
@@ -2788,6 +2657,10 @@ namespace osu.Game.Database
                     }
 
                     (int stored, int storeFailed) = skillStore.ApplySunnyAxesMaintenanceBatch(toStore);
+
+                    if (stored > 0)
+                        skillProvider.InvalidateSongSelectSkillFilters();
+
                     return (processed + stored, failed + storeFailed);
                 },
                 beatmap => ((IWorkingBeatmapCache)beatmapManager).Invalidate(beatmap),
@@ -2852,6 +2725,10 @@ namespace osu.Game.Database
                     }
 
                     (int stored, int storeFailed) = skillStore.ApplyKeyPatternMaintenanceBatch(toStore);
+
+                    if (stored > 0)
+                        skillProvider.InvalidateSongSelectSkillFilters();
+
                     return (processed + stored, failed + storeFailed);
                 },
                 beatmap => ((IWorkingBeatmapCache)beatmapManager).Invalidate(beatmap),
@@ -3499,7 +3376,7 @@ namespace osu.Game.Database
             });
         }
 
-        private ProgressNotification? showProgressNotification(int totalCount, LocalisableString running, LocalisableString completed, bool dismissOverlappingPrep = true)
+        private ProgressNotification? showProgressNotification(int totalCount, LocalisableString running, LocalisableString completed, bool dismissOverlappingPrep = true, bool isCritical = false)
         {
             if (notificationOverlay == null)
             {
@@ -3517,7 +3394,8 @@ namespace osu.Game.Database
             {
                 Text = running,
                 CompletionText = completed,
-                State = ProgressNotificationState.Active
+                State = ProgressNotificationState.Active,
+                IsCritical = isCritical
             };
 
             notification.Text = $"{running} ({EzAnalysisNotificationStrings.Progress(0, totalCount)})";

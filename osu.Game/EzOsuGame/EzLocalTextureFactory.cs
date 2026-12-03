@@ -53,6 +53,8 @@ namespace osu.Game.EzOsuGame
         private string? plateLayoutStage;
         private EzStagePlateLayout? plateLayout;
 
+        public event Action? StageLayoutReloaded;
+
         private readonly struct NoteSizeCacheKey : IEquatable<NoteSizeCacheKey>
         {
             public readonly int KeyMode;
@@ -783,6 +785,22 @@ namespace osu.Game.EzOsuGame
             plateLayout = EzStagePlateLayout.TryLoad(resource, stageName.Value);
             return plateLayout;
         }
+
+        /// <summary>
+        /// Reloads the current stage layout after a user resource override is saved.
+        /// </summary>
+        public void ReloadStageLayout()
+        {
+            plateLayoutStage = null;
+            getPlateLayout();
+            StageLayoutReloaded?.Invoke();
+        }
+
+        /// <summary>
+        /// Gets the stage JSON settings for one gameplay column, if configured.
+        /// </summary>
+        public EzStageColumnLayout? GetStageColumnLayout(int keyMode, int columnIndex)
+            => getPlateLayout()?.GetColumnLayout(keyMode, columnIndex);
 
         /// <summary>
         /// 当前舞台的按键动画帧率（keybase 与 keypress 共用），由 stage layout 的 <c>keyPressFps</c> 声明；

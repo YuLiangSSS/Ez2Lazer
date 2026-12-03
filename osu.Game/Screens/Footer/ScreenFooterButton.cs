@@ -30,7 +30,7 @@ namespace osu.Game.Screens.Footer
         public const float CORNER_RADIUS = EzUIStyleV1.CORNER_RADIUS_FOOTER;
 
         public const int HEIGHT = EzUIStyleV1.FOOTER_HEIGHT + 2;
-        protected const int BUTTON_WIDTH = 116;
+        public const int BUTTON_WIDTH = 116;
 
         /// <summary>
         /// If this footer button controls the visibility of an overlay, it will be bound to this bindable.
@@ -56,6 +56,15 @@ namespace osu.Game.Screens.Footer
                 bar.Colour = buttonAccentColour;
                 icon.Colour = buttonAccentColour;
             }
+        }
+
+        /// <summary>
+        /// 底部高亮装饰条的宽度
+        /// </summary>
+        public float AccentBarWidth
+        {
+            get => accentBarContainer.Width;
+            set => accentBarContainer.Width = value;
         }
 
         public IconUsage Icon
@@ -93,6 +102,7 @@ namespace osu.Game.Screens.Footer
 
         protected Container TextContainer;
         private readonly Box bar;
+        private readonly Container accentBarContainer;
         private readonly Box backgroundBox;
         private readonly Box glowBox;
         private readonly Box flashLayer;
@@ -161,7 +171,7 @@ namespace osu.Game.Screens.Footer
                                 },
                             }
                         },
-                        new Container
+                        accentBarContainer = new Container
                         {
                             Shear = -OsuGame.SHEAR,
                             Anchor = Anchor.BottomCentre,

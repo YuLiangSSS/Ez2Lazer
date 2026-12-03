@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Linq;
 using osu.Game.Beatmaps;
 using osu.Game.Database;
+using osu.Game.EzOsuGame.Configuration;
 using osu.Game.Rulesets;
 using osu.Game.Rulesets.Mods;
 using osu.Game.Rulesets.Scoring;
@@ -67,6 +68,30 @@ namespace osu.Game.EzOsuGame.Scoring
         }
 
         public static bool ModsMatch(Mod[] left, Mod[] right) => modsMatch(left, right);
+
+        /// <summary>
+        /// 成绩列表「只看当前 Mod」的本地过滤口径：未选中 Mod 时只留无 Mod 成绩，否则 acronym 集合完全相等。
+        /// </summary>
+        /// <remarks>
+        /// 与 <c>LeaderboardManager</c> 的 Local 分支一致，也不套用 <see cref="GameplayModsMatch"/> 的 cosmetic 白名单
+        /// （那套是角逐 ghost 的候选口径，比成绩列表更宽松）。
+        /// </remarks>
+        public static bool MatchesExactMods(Mod[] scoreMods, IReadOnlyList<Mod> selectedMods)
+        {
+            if (selectedMods.Count == 0)
+                return scoreMods.Length == 0;
+
+            return selectedMods.Select(m => m.Acronym).ToHashSet().SetEquals(scoreMods.Select(m => m.Acronym));
+        }
+
+        public static bool JudgeModeMatches(int scoreJudgeMode, EzEnumJudgeMode? selectedJudgeMode, LeaderboardModFilter filter)
+        {
+            if (!filter.HasFlag(LeaderboardModFilter.Difficulty) || selectedJudgeMode == null)
+                return true;
+
+            int effectiveScoreMode = scoreJudgeMode < 0 ? (int)EzEnumJudgeMode.Lazer : scoreJudgeMode;
+            return effectiveScoreMode == (int)selectedJudgeMode.Value;
+        }
 
         /// <summary>
         /// 比较两侧 Mod 时忽略 <see cref="COSMETIC_GHOST_MOD_TYPES"/> 白名单项。
@@ -147,6 +172,7 @@ namespace osu.Game.EzOsuGame.Scoring
         private static bool modsMatch(Mod[] left, Mod[] right)
         {
             static IEnumerable<string> acronyms(Mod[] mods) => mods.OrderBy(m => m.Acronym).Select(m => m.Acronym);
+
             return acronyms(left).SequenceEqual(acronyms(right));
         }
     }

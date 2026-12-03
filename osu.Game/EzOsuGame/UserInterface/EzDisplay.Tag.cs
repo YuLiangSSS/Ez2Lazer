@@ -2,10 +2,9 @@
 // See the LICENCE file in the repository root for full licence text.
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
-using System.Threading.Tasks;
 using osu.Framework.Allocation;
-using osu.Framework.Extensions;
 using osu.Framework.Graphics;
 using osu.Framework.Graphics.Containers;
 using osu.Framework.Graphics.Cursor;
@@ -13,12 +12,8 @@ using osu.Framework.Graphics.Shapes;
 using osu.Framework.Graphics.Sprites;
 using osu.Framework.Input.Events;
 using osu.Framework.Localisation;
-using osu.Framework.Threading;
 using osu.Game.Beatmaps;
-using osu.Game.Database;
-using osu.Game.EzOsuGame.Analysis;
 using osu.Game.EzOsuGame.Skills;
-using osu.Game.EzOsuGame.Skills.SkillTag;
 using osu.Game.EzOsuGame.UI;
 using osu.Game.Graphics;
 using osu.Game.Graphics.Containers;
@@ -32,64 +27,35 @@ using osuTK.Input;
 namespace osu.Game.EzOsuGame.UserInterface
 {
     /// <summary>
-    /// 难度卡底部标签行：CSI 技能标签（首位）/ 视频 / 故事版 / 用户标签。
-    /// Video/Storyboard 标记由 <see cref="BeatmapUpdater"/> 写入 <see cref="BeatmapInfo"/>，此处只读 Realm 字段。
-    /// 技能标签平时读 <see cref="EzAnalysisCache.GetChartSkillTags"/>。
-    /// 只有被选中的卡再经 <see cref="EzAnalysisCache.TryGetOrComputeChartSkillTags"/> 补一次。
+    /// 难度卡底部标签行。技能芯片由调用方写入；视频 / 故事版 / 用户标签来自谱面元数据。
     /// </summary>
     public partial class EzDisplayTag : CompositeDrawable
     {
         private const int max_visible_tags = 10;
-        private const int max_skill_tags = 3;
         private const float tag_corner_radius = EzUIStyleV1.CORNER_RADIUS_CHIP;
 
         private readonly FillFlowContainer tagFlow;
 
-        private ScheduledDelegate? scheduledTagUpdate;
-        private int skillTagRequestId;
-
+        private string? displayedBeatmapHash;
+        private EzSkillTag[] displayedSkillTags = [];
         private bool altHighlightActive;
-        private bool selected;
-
         private BeatmapInfo? beatmap;
-
-        public BeatmapInfo? Beatmap
-        {
-            get => beatmap;
-            set
-            {
-                if (beatmap != null && beatmap.Equals(value))
-                    return;
-
-                beatmap = value;
-                skillTagRequestId++;
-                scheduleTagUpdate();
-            }
-        }
-
-        /// <summary>
-        /// 选歌 carousel 的当前选中。未选中的卡只读会话缓存；选中时额外做一次 live 复算。
-        /// </summary>
-        public bool Selected
-        {
-            get => selected;
-            set
-            {
-                if (selected == value)
-                    return;
-
-                selected = value;
-
-                if (selected)
-                    scheduleTagUpdate();
-            }
-        }
 
         [Resolved]
         private ISongSelect? songSelect { get; set; }
 
-        [Resolved(canBeNull: true)]
-        private EzAnalysisCache? analysisCache { get; set; }
+        public void SetBeatmapMetadata(BeatmapInfo? value)
+        {
+            if (beatmap != null && beatmap.Equals(value))
+                return;
+
+            beatmap = value;
+            displayedBeatmapHash = value?.Hash;
+            displayedSkillTags = [];
+            rebuildTagFlow([]);
+        }
+
+        public void SetSkillTags(EzSkillTag[] tags) => replaceDisplayedTags(beatmap?.Hash, tags);
 
         public EzDisplayTag()
         {
@@ -118,25 +84,9 @@ namespace osu.Game.EzOsuGame.UserInterface
             };
         }
 
-        private void scheduleTagUpdate()
-        {
-            scheduledTagUpdate?.Cancel();
-            scheduledTagUpdate = null;
-
-            if (!IsLoaded)
-                return;
-
-            scheduledTagUpdate = Scheduler.AddDelayed(() =>
-            {
-                updateTags();
-                scheduledTagUpdate = null;
-            }, beatmap != null ? 50 : 0);
-        }
-
         protected override void LoadComplete()
         {
             base.LoadComplete();
-            scheduleTagUpdate();
             EzDisplayTagAltHighlight.ActiveChanged += onAltHighlightChanged;
             onAltHighlightChanged(EzDisplayTagAltHighlight.Active);
         }
@@ -159,98 +109,23 @@ namespace osu.Game.EzOsuGame.UserInterface
             }
         }
 
-        private void updateTags()
+        private void replaceDisplayedTags(string? hash, EzSkillTag[] tags)
         {
-            tagFlow.Clear();
+            bool beatmapChanged = !string.Equals(displayedBeatmapHash, hash, StringComparison.Ordinal);
+            bool tagsChanged = !displayedSkillTags.SequenceEqual(tags);
 
-            if (beatmap == null)
+            if (!beatmapChanged && !tagsChanged)
                 return;
 
-            int requestId = ++skillTagRequestId;
-            var target = beatmap;
-            var cache = analysisCache;
-            string hash = target.Hash;
+            displayedBeatmapHash = hash;
 
-            // Icons / user tags first; skill chips replace the row once the session cache answers.
-            rebuildTagFlow([]);
+            if (tagsChanged)
+                displayedSkillTags = tags;
 
-            if (cache == null || target.Ruleset.OnlineID != 3 || string.IsNullOrEmpty(hash))
-                return;
-
-            Task.Run(() => getSessionSkillPatterns(cache, hash)).ContinueWith(t =>
-            {
-                string[] cachedPatterns = t.Status == TaskStatus.RanToCompletion ? t.GetResultSafely() : [];
-
-                Schedule(() =>
-                {
-                    if (!isCurrent(requestId, hash))
-                        return;
-
-                    rebuildTagFlow(cachedPatterns);
-
-                    if (selected)
-                        recheckLivePatterns(cache, target, requestId, hash, cachedPatterns);
-                });
-            });
+            rebuildTagFlow(displayedSkillTags);
         }
 
-        /// <summary>
-        /// Session dictionary warmed by one Realm pass over every stored ChartSkillInfo row; repeated calls are
-        /// dictionary lookups, so a browsing carousel does not issue one Realm read per card.
-        /// </summary>
-        private static string[] getSessionSkillPatterns(EzAnalysisCache cache, string hash)
-        {
-            try
-            {
-                return cache.GetChartSkillTags(hash);
-            }
-            catch
-            {
-                return [];
-            }
-        }
-
-        /// <summary>
-        /// Re-runs the chart skill pass for the selected card only; a chart whose row is already current answers
-        /// from the provider's session caches without recomputing.
-        /// </summary>
-        private void recheckLivePatterns(EzAnalysisCache cache, BeatmapInfo target, int requestId, string hash, string[] cachedPatterns)
-        {
-            var detached = target.Detach();
-
-            Task.Run(() =>
-            {
-                try
-                {
-                    return cache.TryGetOrComputeChartSkillTags(detached);
-                }
-                catch
-                {
-                    return null;
-                }
-            }).ContinueWith(t =>
-            {
-                string[]? livePatterns = t.Status == TaskStatus.RanToCompletion ? t.GetResultSafely() : null;
-
-                if (livePatterns == null || livePatterns.SequenceEqual(cachedPatterns))
-                    return;
-
-                Schedule(() =>
-                {
-                    if (!isCurrent(requestId, hash))
-                        return;
-
-                    rebuildTagFlow(livePatterns);
-                });
-            });
-        }
-
-        private bool isCurrent(int requestId, string hash)
-            => requestId == skillTagRequestId
-               && beatmap != null
-               && string.Equals(beatmap.Hash, hash, StringComparison.Ordinal);
-
-        private void rebuildTagFlow(string[] skillPatterns)
+        private void rebuildTagFlow(IReadOnlyList<EzSkillTag> skillTags)
         {
             tagFlow.Clear();
 
@@ -259,17 +134,17 @@ namespace osu.Game.EzOsuGame.UserInterface
 
             int remaining = max_visible_tags;
 
-            foreach (string patternId in skillPatterns.Take(max_skill_tags))
+            var prominentTags = EzSkillTagUtil.SelectProminent(skillTags, EzSkillTagUtil.MAX_PROMINENT_TAGS);
+
+            for (int index = 0; index < prominentTags.Count; index++)
             {
                 if (remaining <= 0)
                     break;
 
-                if (!tryResolveSkillChip(patternId, out var chip, out string id))
-                    continue;
-
-                var skillTag = new SkillChipTag(chip)
+                var tag = prominentTags[index];
+                var skillTag = new SkillChipTag(tag.Chip, index == 0)
                 {
-                    Action = () => songSelect?.AddToSearch($@"skill:{id}"),
+                    Action = () => songSelect?.AddToSearch($@"skill:{tag.Id}"),
                 };
                 tagFlow.Add(skillTag);
                 skillTag.SetAltHighlight(altHighlightActive);
@@ -309,27 +184,6 @@ namespace osu.Game.EzOsuGame.UserInterface
             }
         }
 
-        private static bool tryResolveSkillChip(string patternId, out EzSkillChip chip, out string id)
-        {
-            if (EzManiaRCAxisExtensions.TryParse(patternId, out var rc))
-            {
-                chip = rc.Chip();
-                id = rc.ToId();
-                return true;
-            }
-
-            if (EzManiaLNAxisExtensions.TryParse(patternId, out var ln))
-            {
-                chip = ln.Meta().Chip;
-                id = ln.ToId();
-                return true;
-            }
-
-            chip = new EzSkillChip(patternId, EzSkillChip.FALLBACK.AccentHex);
-            id = patternId;
-            return !string.IsNullOrWhiteSpace(patternId);
-        }
-
         protected override void Dispose(bool isDisposing)
         {
             base.Dispose(isDisposing);
@@ -337,9 +191,6 @@ namespace osu.Game.EzOsuGame.UserInterface
             if (isDisposing)
             {
                 EzDisplayTagAltHighlight.ActiveChanged -= onAltHighlightChanged;
-                scheduledTagUpdate?.Cancel();
-                scheduledTagUpdate = null;
-                skillTagRequestId++;
                 beatmap = null;
             }
         }
@@ -347,17 +198,18 @@ namespace osu.Game.EzOsuGame.UserInterface
         private partial class SkillChipTag : OsuClickableContainer
         {
             private readonly EzSkillChip chip;
+            private readonly bool dominant;
 
             private Box background = null!;
             private OsuSpriteText label = null!;
             private bool altHighlightActive;
             private Colour4 accent;
             private Colour4 idleBackground;
-            private Colour4 idleForeground;
 
-            public SkillChipTag(EzSkillChip chip)
+            public SkillChipTag(EzSkillChip chip, bool dominant)
             {
                 this.chip = chip;
+                this.dominant = dominant;
                 AutoSizeAxes = Axes.Both;
             }
 
@@ -398,8 +250,7 @@ namespace osu.Game.EzOsuGame.UserInterface
             private void load(OverlayColourProvider colourProvider)
             {
                 accent = Colour4.FromHex(chip.AccentHex);
-                idleBackground = accent.Opacity(0.18f);
-                idleForeground = accent;
+                idleBackground = accent.Opacity(dominant ? 0.38f : 0.18f);
 
                 CornerRadius = tag_corner_radius;
                 Masking = true;
@@ -418,7 +269,7 @@ namespace osu.Game.EzOsuGame.UserInterface
                         {
                             Text = chip.Name,
                             Font = OsuFont.GetFont(size: 10, weight: FontWeight.SemiBold),
-                            Colour = idleForeground,
+                            Colour = colourProvider.Content2,
                             Margin = new MarginPadding { Horizontal = 4, Vertical = 1 },
                         }
                     }
@@ -431,7 +282,6 @@ namespace osu.Game.EzOsuGame.UserInterface
                     return;
 
                 background.FadeColour(altHighlightActive ? accent.Opacity(0.55f) : idleBackground, 200, Easing.OutQuint);
-                label.FadeColour(altHighlightActive ? Colour4.White : idleForeground, 200, Easing.OutQuint);
             }
         }
 

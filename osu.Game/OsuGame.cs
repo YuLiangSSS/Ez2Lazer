@@ -1135,6 +1135,9 @@ namespace osu.Game
             BeatmapManager.PostNotification = n => Notifications.Post(n);
             BeatmapManager.PresentImport = items => PresentBeatmap(items.First().Value);
 
+            BeatmapDownloader.PresentDialog = d => dialogOverlay.Push(d);
+            LocalConfig.BindWith(OsuSetting.PreferNoVideo, BeatmapDownloader.PreferNoVideo);
+
             BeatmapDownloader.PostNotification = n => Notifications.Post(n);
             ScoreDownloader.PostNotification = n => Notifications.Post(n);
 
@@ -1518,6 +1521,20 @@ namespace osu.Game
             // Hitsound volume should be set to the same user setting that they previously had for effect volume.
             if (combined < 20261117 && LocalConfig.Get<double>(OsuSetting.HitsoundVolume) == 0.6)
                 LocalConfig.SetValue(OsuSetting.HitsoundVolume, frameworkConfig.Get<double>(FrameworkSetting.VolumeEffect));
+
+            if (combined < 20261203)
+            {
+                // Skins with no author got assigned the "Unknown" author in their .ini file.
+                // Turns out we don't really want this.
+                foreach (var skin in SkinManager.GetAllUsableSkins())
+                {
+                    if (skin.Value.Protected)
+                        continue;
+
+                    if (skin.Value.Creator == "Unknown")
+                        SkinManager.UpdateMetadata(skin, s => s.Creator = string.Empty);
+                }
+            }
         }
 
         private void handleBackButton()
@@ -1600,7 +1617,7 @@ namespace osu.Game
             {
                 LocalisableString message;
 
-                if (entry.Exception != null && SubmitErrorsToSentry)
+                if (entry.Exception != null && sentryLogger?.IsEnabled == true)
                     message = LocalisableString.Interpolate($"{entry.Message.Truncate(256)}\n\n{NotificationsStrings.ErrorAutomaticallyReported}");
                 else
                     message = entry.Message.Truncate(256);

@@ -37,12 +37,14 @@ namespace osu.Game.EzOsuGame.Skills.Dan
             public readonly int KeyCount;
             public readonly double? SunnyStarRating;
             public readonly double HoldRatio;
+            public readonly bool MissingMinaRating;
 
-            public RateableChartMeta(int keyCount, double? sunnyStarRating, double holdRatio)
+            public RateableChartMeta(int keyCount, double? sunnyStarRating, double holdRatio, bool missingMinaRating)
             {
                 KeyCount = keyCount;
                 SunnyStarRating = sunnyStarRating;
                 HoldRatio = holdRatio;
+                MissingMinaRating = missingMinaRating;
             }
         }
 
@@ -50,6 +52,7 @@ namespace osu.Game.EzOsuGame.Skills.Dan
             IReadOnlyDictionary<string, Guid> rateableBeatmapIds,
             IReadOnlyList<EzDataStateFacet> facets,
             IReadOnlySet<string> settledMsd,
+            IReadOnlySet<string> minaRatingOwed,
             IReadOnlySet<string> completeMsd,
             IReadOnlySet<string> unrateableMsd,
             IReadOnlySet<string> settledCsi,
@@ -71,6 +74,8 @@ namespace osu.Game.EzOsuGame.Skills.Dan
             UnresolvableChartDan = unresolvableDan;
 
             MsdOwed = RateableCharts.Where(h => !settledMsd.Contains(h)).ToHashSet(StringComparer.Ordinal);
+            MinaRatingOwed = minaRatingOwed;
+            MsdWorkOwed = MsdOwed.Union(MinaRatingOwed, StringComparer.Ordinal).ToHashSet(StringComparer.Ordinal);
 
             // CSI is chart structure only, so it is owed for every rateable chart without a settled row - Mina
             // settlement is no longer a precondition. The second term is a CSI row an unrateable Mina invalidated:
@@ -125,6 +130,12 @@ namespace osu.Game.EzOsuGame.Skills.Dan
 
         /// <summary>Charts Mina still owes a result for - the Mina stage's missing set.</summary>
         public IReadOnlySet<string> MsdOwed { get; }
+
+        /// <summary>Charts with current Mina axes but missing the corresponding Realm Mina SR or PP scalar.</summary>
+        public IReadOnlySet<string> MinaRatingOwed { get; }
+
+        /// <summary>Charts the Mina maintenance stage must process for either axes or Realm rating scalars.</summary>
+        public IReadOnlySet<string> MsdWorkOwed { get; }
 
         /// <summary>Charts the CSI stage still owes a result for, heal set included.</summary>
         public IReadOnlySet<string> ChartSkillInfoOwed { get; }
@@ -196,7 +207,8 @@ namespace osu.Game.EzOsuGame.Skills.Dan
                 if (double.IsNaN(holdRatio))
                     holdRatio = 0;
 
-                rateableChartMeta[beatmap.Hash] = new RateableChartMeta(keyCount, sunnySR, holdRatio);
+                bool missingMinaRating = beatmap.EzRatingData.MinaSR < 0 || beatmap.EzRatingData.MinaPP < 0;
+                rateableChartMeta[beatmap.Hash] = new RateableChartMeta(keyCount, sunnySR, holdRatio, missingMinaRating);
             }
 
             var msdRowsForReader = new List<EzBeatmapSkillValue>();
@@ -229,10 +241,38 @@ namespace osu.Game.EzOsuGame.Skills.Dan
                 static v => v.BeatmapHash,
                 static v => (EzSkillRowState)v.State == EzSkillRowState.Unrateable);
 
+            var csiInfoRows = r.All<EzBeatmapChartSkillInfo>()
+                               .AsEnumerable()
+                               .Where(v => rateableBeatmapIds.ContainsKey(v.BeatmapHash))
+                               .ToArray();
+
+            var currentCsiAxes = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+            string csiSystemId = EzAnalysisSystem.CSI.ToStorageId();
+
+            foreach (var value in r.All<EzBeatmapSkillValue>()
+                                   .Where(v => v.SystemId == csiSystemId
+                                               && v.RulesetOnlineId == EzLocalProfileConstants.MANIA_RULESET_ID
+                                               && v.AlgorithmVersion == csiRevision
+                                               && (EzSkillRowState)v.State == EzSkillRowState.Current)
+                                   .AsEnumerable())
+            {
+                if (!rateableBeatmapIds.ContainsKey(value.BeatmapHash) || !double.IsFinite(value.Value))
+                    continue;
+
+                if (!currentCsiAxes.TryGetValue(value.BeatmapHash, out var axisIds))
+                    currentCsiAxes[value.BeatmapHash] = axisIds = new HashSet<string>(StringComparer.Ordinal);
+
+                axisIds.Add(value.SkillId);
+            }
+
+            bool hasCompleteCsiAxes(string hash)
+                => currentCsiAxes.TryGetValue(hash, out var axisIds)
+                   && EzManiaLNAxisExtensions.StructureIds.All(axisIds.Contains);
+
             var csiRows = EzRealmFacetReader.Read(
-                r.All<EzBeatmapChartSkillInfo>()
-                 .AsEnumerable()
-                 .Where(v => rateableBeatmapIds.ContainsKey(v.BeatmapHash)),
+                csiStale
+                    ? csiInfoRows
+                    : csiInfoRows.Where(v => v.KeyCount < 0 || (v.InfoVersion == csiRevision && hasCompleteCsiAxes(v.BeatmapHash))),
                 static v => v.BeatmapHash,
                 static v => v.KeyCount < 0);
 
@@ -249,6 +289,11 @@ namespace osu.Game.EzOsuGame.Skills.Dan
             var unrateableMsd = msdRows.Where(static kv => kv.Value.CurrentStub).Select(static kv => kv.Key).ToHashSet(StringComparer.Ordinal);
             var completeMsdSkills = readCompleteMsdSkills(msdRows, msdSkillsAtRevision);
             var completeMsd = completeMsdSkills.Keys.ToHashSet(StringComparer.Ordinal);
+            string overallId = EzMinaSkillAxis.Overall.ToMetaId();
+            var minaRatingOwed = completeMsd.Where(hash => rateableChartMeta[hash].MissingMinaRating
+                                                           && completeMsdSkills[hash].TryGetValue(overallId, out double overall)
+                                                           && overall > 0)
+                                            .ToHashSet(StringComparer.Ordinal);
 
             var settledMsd = minaStale
                 ? new HashSet<string>(StringComparer.Ordinal)
@@ -301,6 +346,7 @@ namespace osu.Game.EzOsuGame.Skills.Dan
                 rateableBeatmapIds,
                 facets,
                 settledMsd,
+                minaRatingOwed,
                 completeMsd,
                 unrateableMsd,
                 settledCsi,

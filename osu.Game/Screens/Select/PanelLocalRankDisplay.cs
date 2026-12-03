@@ -2,17 +2,24 @@
 // See the LICENCE file in the repository root for full licence text.
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using osu.Framework.Allocation;
 using osu.Framework.Bindables;
 using osu.Framework.Graphics;
 using osu.Framework.Graphics.Containers;
 using osu.Game.Beatmaps;
+using osu.Game.Configuration;
 using osu.Game.Database;
+using osu.Game.EzOsuGame.Configuration;
+using osu.Game.EzOsuGame.Layout;
+using osu.Game.EzOsuGame.Scoring;
 using osu.Game.Online.API;
 using osu.Game.Online.API.Requests.Responses;
 using osu.Game.Online.Leaderboards;
 using osu.Game.Rulesets;
+using osu.Game.Rulesets.Mods;
+using osu.Game.Rulesets.Scoring;
 using osu.Game.Scoring;
 using osuTK;
 using Realms;
@@ -42,13 +49,37 @@ namespace osu.Game.Screens.Select
         private IBindable<RulesetInfo> ruleset { get; set; } = null!;
 
         [Resolved]
+        private Ez2ConfigManager ezConfig { get; set; } = null!;
+
+        [Resolved]
         private RealmAccess realm { get; set; } = null!;
+
+        [Resolved]
+        private EzConfigStore ezConfigStore { get; set; } = null!;
+
+        [Resolved]
+        private OsuConfigManager osuConfig { get; set; } = null!;
+
+        [Resolved]
+        private IBindable<IReadOnlyList<Mod>> selectedMods { get; set; } = null!;
 
         private readonly IBindable<APIUser> localUser = new Bindable<APIUser>();
 
         private IDisposable? scoreSubscription;
 
         private readonly UpdateableRank updateable;
+
+        private Bindable<LeaderboardModFilter> modFilter = null!;
+        private Bindable<bool> filterBySelectedMods = null!;
+        private Bindable<LeaderboardSortMode> sorting = null!;
+        private Bindable<BeatmapDetailTab> detailTab = null!;
+        private Bindable<EzEnumJudgeMode> standardJudgeMode = null!;
+        private Bindable<EzEnumJudgeMode> maniaJudgeMode = null!;
+
+        /// <summary>
+        /// A detached snapshot lets filter and sorting changes reuse the same score set.
+        /// </summary>
+        private readonly List<LocalScoreEntry> localScores = new List<LocalScoreEntry>();
 
         public bool HasRank => updateable.Rank != null;
 
@@ -75,6 +106,21 @@ namespace osu.Game.Screens.Select
         {
             base.LoadComplete();
 
+            modFilter = ezConfig.GetBindable<LeaderboardModFilter>(Ez2Setting.BeatmapDetailScoreModFilter);
+            filterBySelectedMods = osuConfig.GetBindable<bool>(OsuSetting.BeatmapDetailModsFilter);
+            sorting = osuConfig.GetBindable<LeaderboardSortMode>(OsuSetting.BeatmapLeaderboardSortMode);
+            detailTab = osuConfig.GetBindable<BeatmapDetailTab>(OsuSetting.BeatmapDetailTab);
+            standardJudgeMode = ezConfig.GetBindable<EzEnumJudgeMode>(Ez2Setting.StdJudgeMode);
+            maniaJudgeMode = ezConfig.GetBindable<EzEnumJudgeMode>(Ez2Setting.ManiaJudgeMode);
+
+            modFilter.BindValueChanged(_ => updateRank());
+            filterBySelectedMods.BindValueChanged(_ => updateRank());
+            sorting.BindValueChanged(_ => updateRank());
+            detailTab.BindValueChanged(_ => updateRank());
+            standardJudgeMode.BindValueChanged(onJudgeModeChanged);
+            maniaJudgeMode.BindValueChanged(onJudgeModeChanged);
+            selectedMods.BindValueChanged(_ => updateRank());
+
             ruleset.BindValueChanged(_ => updateSubscription());
             localUser.BindValueChanged(_ => updateSubscription(), true);
         }
@@ -82,7 +128,8 @@ namespace osu.Game.Screens.Select
         private void updateSubscription()
         {
             scoreSubscription?.Dispose();
-            setRankFromScore(null);
+            localScores.Clear();
+            setRank(null);
 
             if (beatmap == null)
                 return;
@@ -97,25 +144,118 @@ namespace osu.Game.Screens.Select
             if (changes?.HasCollectionChanges() == false)
                 return;
 
-            ScoreInfo? topScore = sender
-                                  // doing these post realm filter is most efficient.
-                                  .Where(s => s.UserID == localUser.Value.Id || s.UserID <= 1)
-                                  .Where(s => ruleset.Value.Equals(s.Ruleset))
-                                  .MaxBy(info => (info.TotalScore, -info.Date.UtcDateTime.Ticks));
+            localScores.Clear();
 
-            setRankFromScore(topScore);
+            foreach (var score in sender)
+            {
+                if (score.UserID != localUser.Value.Id && score.UserID > 1)
+                    continue;
+
+                if (!ruleset.Value.Equals(score.Ruleset))
+                    continue;
+
+                localScores.Add(new LocalScoreEntry(
+                    score.Rank,
+                    score.TotalScore,
+                    score.Accuracy,
+                    score.MaxCombo,
+                    score.Statistics.GetValueOrDefault(HitResult.Miss, 0),
+                    score.Date.UtcDateTime.Ticks,
+                    score.Mods,
+                    score.JudgeMode));
+            }
+
+            updateRank();
         }
 
-        private void setRankFromScore(ScoreInfo? topScore)
+        private void updateRank()
         {
-            updateable.Rank = topScore?.Rank;
-            updateable.Alpha = topScore != null ? 1 : 0;
+            if (IsDisposed)
+                return;
+
+            if (beatmap == null)
+            {
+                setRank(null);
+                return;
+            }
+
+            IEnumerable<LocalScoreEntry> matchingScores = localScores;
+
+            if (filterBySelectedMods.Value)
+            {
+                if (modFilter.Value == LeaderboardModFilter.None)
+                    matchingScores = matchingScores.Where(score => EzLocalScoreQueries.MatchesExactMods(score.Mods, selectedMods.Value));
+                else
+                {
+                    var selectedJudgeMode = ezConfig.GetGameplayEnvironment(ruleset.Value).JudgeMode;
+                    matchingScores = matchingScores.Where(score =>
+                        ezConfigStore.ModImpactUnit.ModsMatch(score.Mods, selectedMods.Value, modFilter.Value)
+                        && EzLocalScoreQueries.JudgeModeMatches(score.JudgeMode, selectedJudgeMode, modFilter.Value));
+                }
+            }
+
+            LeaderboardSortMode effectiveSorting = detailTab.Value == BeatmapDetailTab.Local
+                ? sorting.Value
+                : LeaderboardSortMode.Score;
+            setRank(orderByCriteria(matchingScores, effectiveSorting).Select(score => (ScoreRank?)score.Rank).FirstOrDefault());
+        }
+
+        // Keep these keys aligned with ScoreInfoExtensions.OrderByCriteria.
+        private static IOrderedEnumerable<LocalScoreEntry> orderByCriteria(IEnumerable<LocalScoreEntry> scores, LeaderboardSortMode sorting)
+        {
+            switch (sorting)
+            {
+                case LeaderboardSortMode.Score:
+                    return scores.OrderByDescending(score => score.TotalScore);
+
+                case LeaderboardSortMode.Accuracy:
+                    return scores.OrderByDescending(score => score.Accuracy).ThenByDescending(score => score.TotalScore);
+
+                case LeaderboardSortMode.MaxCombo:
+                    return scores.OrderByDescending(score => score.MaxCombo).ThenByDescending(score => score.TotalScore);
+
+                case LeaderboardSortMode.Misses:
+                    return scores.OrderBy(score => score.Misses).ThenByDescending(score => score.TotalScore);
+
+                case LeaderboardSortMode.Date:
+                    return scores.OrderByDescending(score => score.DateTicks);
+
+                default:
+                    throw new ArgumentOutOfRangeException(nameof(sorting), sorting, null);
+            }
+        }
+
+        private void onJudgeModeChanged(ValueChangedEvent<EzEnumJudgeMode> _)
+        {
+            if (filterBySelectedMods.Value && modFilter.Value.HasFlag(LeaderboardModFilter.Difficulty))
+                updateRank();
+        }
+
+        private void setRank(ScoreRank? rank)
+        {
+            updateable.Rank = rank;
+            updateable.Alpha = rank != null ? 1 : 0;
         }
 
         protected override void Dispose(bool isDisposing)
         {
-            base.Dispose(isDisposing);
             scoreSubscription?.Dispose();
+            beatmap = null;
+            localScores.Clear();
+
+            if (IsLoaded)
+            {
+                modFilter.UnbindAll();
+                filterBySelectedMods.UnbindAll();
+                sorting.UnbindAll();
+                detailTab.UnbindAll();
+                standardJudgeMode.ValueChanged -= onJudgeModeChanged;
+                maniaJudgeMode.ValueChanged -= onJudgeModeChanged;
+            }
+
+            base.Dispose(isDisposing);
         }
+
+        private readonly record struct LocalScoreEntry(ScoreRank Rank, long TotalScore, double Accuracy, int MaxCombo, int Misses, long DateTicks, Mod[] Mods, int JudgeMode);
     }
 }

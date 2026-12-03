@@ -36,6 +36,8 @@ using osu.Game.Database;
 using osu.Game.EzOsuGame.Audio;
 using osu.Game.EzOsuGame.Configuration;
 using osu.Game.EzOsuGame.Edit;
+using osu.Game.EzOsuGame.Analysis;
+using osu.Game.EzOsuGame.HUD;
 using osu.Game.EzOsuGame.Layout;
 using osu.Game.EzOsuGame.Mods;
 using osu.Game.EzOsuGame.Online;
@@ -129,6 +131,9 @@ namespace osu.Game.Screens.Select
         [Cached]
         private readonly OverlayColourProvider colourProvider = new OverlayColourProvider(OverlayColourScheme.Blue);
 
+        [Cached]
+        private readonly Bindable<EzRadarDisplayMode> rightRadarModeForSkillTags = new Bindable<EzRadarDisplayMode>(EzRadarDisplayMode.MSDSkillDual);
+
         private BeatmapCarousel carousel = null!;
 
         protected FilterControl FilterControl { get; private set; } = null!;
@@ -176,6 +181,9 @@ namespace osu.Game.Screens.Select
 
         [Resolved]
         private IOverlayManager? overlayManager { get; set; }
+
+        [Resolved]
+        private EzAnalysisCache ezAnalysisCache { get; set; } = null!;
 
         [Resolved]
         private EzLayoutLayer? ezLayoutLayer { get; set; }
@@ -304,7 +312,10 @@ namespace osu.Game.Screens.Select
                                                                 RelativeSizeAxes = Axes.X,
                                                                 Height = 4
                                                             },
-                                                            new ShearAligningWrapper(detailsArea = new BeatmapDetailsArea()),
+                                                            new ShearAligningWrapper(detailsArea = new BeatmapDetailsArea
+                                                            {
+                                                                RightRadarMode = { BindTarget = rightRadarModeForSkillTags },
+                                                            }),
                                                         },
                                                     },
                                                 }
@@ -518,6 +529,8 @@ namespace osu.Game.Screens.Select
         {
             base.LoadComplete();
 
+            rightRadarModeForSkillTags.BindValueChanged(mode => ezAnalysisCache.SetSkillTagRadarMode(mode.NewValue), true);
+
             modSelectOverlayRegistration = overlayManager?.RegisterBlockingOverlay(modSelectOverlay);
 
             inputManager = GetContainingInputManager()!;
@@ -711,8 +724,6 @@ namespace osu.Game.Screens.Select
             {
                 ezPreviewManager.StopPreview();
             }
-
-            beatmap.PrepareTrackForPreview(true);
         }
 
         #endregion
@@ -880,6 +891,7 @@ namespace osu.Game.Screens.Select
         {
             onEzSongSelectEntering(e);
             base.OnEntering(e);
+            setBackgroundWeatherContext(isMainMenu: false);
 
             this.FadeIn();
             onArrivingAtScreen();
@@ -888,6 +900,7 @@ namespace osu.Game.Screens.Select
         public override void OnResuming(ScreenTransitionEvent e)
         {
             base.OnResuming(e);
+            setBackgroundWeatherContext(isMainMenu: false);
 
             this.FadeIn(fade_duration, Easing.OutQuint);
             onArrivingAtScreen();
@@ -1207,7 +1220,15 @@ namespace osu.Game.Screens.Select
 
             usingEzBackground = useEzBackground.Value;
 
-            return usingEzBackground ? new BackgroundScreenDefault() : new BackgroundScreenBeatmap(Beatmap.Value);
+            return usingEzBackground
+                ? new BackgroundScreenDefault()
+                : new BackgroundScreenBeatmap(Beatmap.Value, BackgroundWeatherUsage.SongSelect);
+        }
+
+        private void setBackgroundWeatherContext(bool isMainMenu)
+        {
+            if (CurrentBackgroundScreen is BackgroundScreenDefault background)
+                background.SetMainMenuContext(isMainMenu);
         }
 
         // Drops the beatmap background already on screen and hides the menu background resumed under it.
@@ -1768,6 +1789,9 @@ namespace osu.Game.Screens.Select
 
         protected override void Dispose(bool isDisposing)
         {
+            if (IsLoaded)
+                ezAnalysisCache.SetSkillTagRadarMode(null);
+
             base.Dispose(isDisposing);
             modSelectOverlayRegistration?.Dispose();
             onlineLookupCancellation?.Cancel();

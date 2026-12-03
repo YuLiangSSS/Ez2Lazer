@@ -91,8 +91,8 @@ namespace osu.Game.EzOsuGame.Analysis
         /// Marks a chart as tried-and-failed so automatic backfill skips it until a manual rebuild clears the stamp.
         /// </summary>
         /// <remarks>
-        /// Writes <c>0</c> (not <c>-1</c>): the pass selects on <c>&lt; 0</c>, so zero is settled. Official covers both
-        /// halves; Sunny only needs the star column to leave the missing set.
+        /// Writes <c>0</c> (not <c>-1</c>) to missing columns: the pass selects on <c>&lt; 0</c>, so zero is settled.
+        /// Sunny preserves a stored half when only the other half failed to compute.
         /// </remarks>
         public static void MarkProcessingFailed(BeatmapInfo beatmap, EzAnalysisSystem system)
         {
@@ -105,7 +105,12 @@ namespace osu.Game.EzOsuGame.Analysis
                     break;
 
                 case EzAnalysisSystem.SSR:
-                    WriteSR(beatmap, system, 0);
+                    if (beatmap.EzRatingData.SunnySR < 0)
+                        WriteSR(beatmap, system, 0);
+
+                    if (beatmap.EzRatingData.SunnyPP < 0)
+                        WritePP(beatmap, system, 0);
+
                     break;
             }
         }
@@ -114,16 +119,21 @@ namespace osu.Game.EzOsuGame.Analysis
         /// Which multi-system baseline columns are still owed, given the stored values and an optional Mina overall axis.
         /// </summary>
         /// <remarks>
-        /// Sunny pp is only owed when a Sunny star is already stored; Mina star is only owed when an overall axis is.
+        /// Sunny pp is only owed when a Sunny star is stored; Mina star and pp need a stored overall axis.
         /// A chart with neither source is not owed - that is what stops the pass from scanning the whole library every
         /// launch for columns it can never fill.
         /// </remarks>
-        public static (bool NeedSunnyPp, bool NeedMinaSr) MultiSystemBaselineDebt(
-            double sunnySr, double sunnyPp, double minaSr, double? minaOverall)
+        public static (bool NeedSunnyPp, bool NeedMinaSr, bool NeedMinaPp) MultiSystemBaselineDebt(
+            double sunnySr,
+            double sunnyPp,
+            double minaSr,
+            double minaPp,
+            double? minaOverall)
         {
             bool needSunnyPp = sunnyPp < 0 && sunnySr > 0;
             bool needMinaSr = minaSr < 0 && minaOverall is double overall && overall > 0;
-            return (needSunnyPp, needMinaSr);
+            bool needMinaPp = minaPp < 0 && minaOverall is double ppOverall && ppOverall > 0;
+            return (needSunnyPp, needMinaSr, needMinaPp);
         }
     }
 }

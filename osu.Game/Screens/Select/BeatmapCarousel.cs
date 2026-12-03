@@ -29,6 +29,7 @@ using osu.Game.Configuration;
 using osu.Game.Database;
 using osu.Game.EzOsuGame.Analysis;
 using osu.Game.EzOsuGame.Configuration;
+using osu.Game.EzOsuGame.Skills;
 using osu.Game.EzOsuGame.UI;
 using osu.Game.Graphics;
 using osu.Game.Graphics.Carousel;
@@ -255,28 +256,10 @@ namespace osu.Game.Screens.Select
 
         private Task<IReadOnlyDictionary<BeatmapInfo, string[]>> getSkillTagsForOperationsAsync(
             IEnumerable<BeatmapInfo> beatmaps,
+            FilterCriteria criteria,
             CancellationToken cancellationToken)
         {
-            var beatmapList = beatmaps.Distinct().ToList();
-
-            if (beatmapList.Count == 0)
-                return Task.FromResult<IReadOnlyDictionary<BeatmapInfo, string[]>>(new Dictionary<BeatmapInfo, string[]>());
-
-            return Task.Run(() =>
-            {
-                var byHash = ezAnalysisCache.GetChartSkillTagsForHashes(beatmapList.Select(static b => b.Hash));
-                var resolved = new Dictionary<BeatmapInfo, string[]>(beatmapList.Count);
-
-                foreach (var beatmap in beatmapList)
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-
-                    if (byHash.TryGetValue(beatmap.Hash, out string[]? tags))
-                        resolved[beatmap] = tags;
-                }
-
-                return (IReadOnlyDictionary<BeatmapInfo, string[]>)resolved;
-            }, cancellationToken);
+            return Task.Run(() => ezAnalysisCache.GetProminentSkillTagsForBeatmaps(beatmaps, cancellationToken, criteria.SkillTagRadarMode), cancellationToken);
         }
 
         private Task<IReadOnlyDictionary<BeatmapInfo, double>> getPpValuesForOperationsAsync(IEnumerable<BeatmapInfo> beatmaps, CancellationToken cancellationToken)
@@ -324,7 +307,8 @@ namespace osu.Game.Screens.Select
             return Task.FromResult<IReadOnlyDictionary<BeatmapInfo, double>>(resolvedValues);
         }
 
-        private Task<IReadOnlyDictionary<BeatmapInfo, double>> getStrictActiveBranchDifficultiesAsync(IReadOnlyList<BeatmapInfo> beatmaps, IReadOnlyList<Mod>? mods,
+        private Task<IReadOnlyDictionary<BeatmapInfo, double>> getStrictActiveBranchDifficultiesAsync(IReadOnlyList<BeatmapInfo> beatmaps,
+                                                                                                      IReadOnlyList<Mod>? mods,
                                                                                                       CancellationToken cancellationToken)
         {
             var cachedDifficulties = operationDifficultyCache.Value ??= new Dictionary<Guid, double>();
@@ -361,6 +345,9 @@ namespace osu.Game.Screens.Select
             base.LoadComplete();
             detachedBeatmaps.BindCollectionChanged(beatmapSetsChanged, true);
 
+            if (skillProvider != null)
+                skillProvider.SongSelectSkillFiltersInvalidated += songSelectSkillFiltersInvalidated;
+
             materialUiMode.BindValueChanged(_ => InvalidateSelectionLayout());
 
             activeSongsBranchVersion = ezAnalysisCache.ActiveSongsBranchVersion.GetBoundCopy();
@@ -382,6 +369,14 @@ namespace osu.Game.Screens.Select
                     Filter(Criteria, true);
                 });
             }, false);
+        }
+
+        protected override void Dispose(bool isDisposing)
+        {
+            if (isDisposing && skillProvider != null)
+                skillProvider.SongSelectSkillFiltersInvalidated -= songSelectSkillFiltersInvalidated;
+
+            base.Dispose(isDisposing);
         }
 
         #region Beatmap source hookup
@@ -1066,6 +1061,12 @@ namespace osu.Game.Screens.Select
                 Filter(criteria);
         }
 
+        private void songSelectSkillFiltersInvalidated() => Schedule(() =>
+        {
+            if (IsLoaded && Criteria is { SkillTags.Count: > 0 } criteria)
+                Filter(criteria, true);
+        });
+
         public void Filter(FilterCriteria criteria, bool showLoadingImmediately = false)
         {
             bool resetDisplay = grouping.BeatmapSetsGroupedTogether != BeatmapCarouselFilterGrouping.ShouldGroupBeatmapsTogether(criteria);
@@ -1132,6 +1133,9 @@ namespace osu.Game.Screens.Select
 
         [Resolved]
         private EzAnalysisCache ezAnalysisCache { get; set; } = null!;
+
+        [Resolved(canBeNull: true)]
+        private EzSkillProvider? skillProvider { get; set; }
 
         /// <remarks>
         /// FOOTGUN WARNING: this being sorted on the realm side before detaching is IMPORTANT.

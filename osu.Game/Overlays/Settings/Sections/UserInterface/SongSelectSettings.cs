@@ -1,4 +1,4 @@
-﻿// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
+// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
 // See the LICENCE file in the repository root for full licence text.
 
 using osu.Framework.Allocation;
@@ -8,6 +8,7 @@ using osu.Framework.Localisation;
 using osu.Game.Configuration;
 using osu.Game.EzOsuGame.Configuration;
 using osu.Game.EzOsuGame.Localization;
+using osu.Game.EzOsuGame.Scoring;
 using osu.Game.Graphics.UserInterfaceV2;
 using osu.Game.Localisation;
 using osu.Game.Overlays.Mods.Input;
@@ -30,6 +31,22 @@ namespace osu.Game.Overlays.Settings.Sections.UserInterface
                 })
                 {
                     Keywords = new[] { "converts", "converted" }
+                },
+                new SettingsItemV2(new FormEnumDropdown<LeaderboardModFilter>
+                {
+                    Caption = EzSongSelectStrings.LEADERBOARD_MOD_FILTER,
+                    Current = ezConfig.GetBindable<LeaderboardModFilter>(Ez2Setting.BeatmapDetailScoreModFilter),
+                })
+                {
+                    Keywords = new[] { "mod", "leaderboard", "filter", "high difference", "模组", "排行榜", "筛选" },
+                },
+                new SettingsItemV2(new SortDirectionDropdown
+                {
+                    Caption = EzSongSelectStrings.SORT_DIRECTION,
+                    Current = ezConfig.GetBindable<SortDirection>(Ez2Setting.SongSelectSortDirection),
+                })
+                {
+                    Keywords = new[] { "sort", "ascending", "descending", "order" },
                 },
                 new SettingsItemV2(new FormEnumDropdown<RandomSelectAlgorithm>
                 {
@@ -101,6 +118,16 @@ namespace osu.Game.Overlays.Settings.Sections.UserInterface
                 {
                     Keywords = new[] { "dim", "cover", "card", "carousel", "brightness", "song select", "选歌", "传送带", "卡片", "封面", "暗度", "亮度" }
                 },
+            };
+        }
+
+        private partial class SortDirectionDropdown : FormEnumDropdown<SortDirection>
+        {
+            protected override LocalisableString GenerateItemText(SortDirection item) => item switch
+            {
+                SortDirection.Ascending => EzSongSelectStrings.SORT_DIRECTION_ASCENDING,
+                SortDirection.Descending => EzSongSelectStrings.SORT_DIRECTION_DESCENDING,
+                _ => base.GenerateItemText(item),
             };
         }
     }

@@ -73,7 +73,7 @@ namespace osu.Game.Tests.EzOsuGame.Analysis
         }
 
         [Test]
-        public void Sunny_failure_stamp_leaves_missing_set()
+        public void Sunny_failure_stamp_settles_both_rating_columns()
         {
             RunTestWithRealm((realm, _) =>
             {
@@ -87,6 +87,27 @@ namespace osu.Game.Tests.EzOsuGame.Analysis
                     EzRatingWriter.MarkProcessingFailed(beatmap, EzAnalysisSystem.SSR);
 
                     Assert.That(beatmap.EzRatingData.SunnySR, Is.EqualTo(0));
+                    Assert.That(beatmap.EzRatingData.SunnyPP, Is.EqualTo(0));
+                });
+            });
+        }
+
+        [Test]
+        public void Sunny_failure_stamp_preserves_existing_star_when_only_pp_is_missing()
+        {
+            RunTestWithRealm((realm, _) =>
+            {
+                Guid id = seedBeatmap(realm, starRating: -1);
+
+                realm.Write(r =>
+                {
+                    var beatmap = r.Find<BeatmapInfo>(id)!;
+                    beatmap.EzRatingData.SunnySR = 5.5;
+
+                    EzRatingWriter.MarkProcessingFailed(beatmap, EzAnalysisSystem.SSR);
+
+                    Assert.That(beatmap.EzRatingData.SunnySR, Is.EqualTo(5.5));
+                    Assert.That(beatmap.EzRatingData.SunnyPP, Is.EqualTo(0));
                 });
             });
         }
@@ -94,33 +115,47 @@ namespace osu.Game.Tests.EzOsuGame.Analysis
         [Test]
         public void Multi_system_baseline_owes_sunny_pp_only_when_sunny_star_is_stored()
         {
-            var withSource = EzRatingWriter.MultiSystemBaselineDebt(sunnySr: 5, sunnyPp: -1, minaSr: 0, minaOverall: null);
+            var withSource = EzRatingWriter.MultiSystemBaselineDebt(sunnySr: 5, sunnyPp: -1, minaSr: 0, minaPp: 0, minaOverall: null);
             Assert.That(withSource.NeedSunnyPp, Is.True);
             Assert.That(withSource.NeedMinaSr, Is.False);
+            Assert.That(withSource.NeedMinaPp, Is.False);
 
-            var withoutSource = EzRatingWriter.MultiSystemBaselineDebt(sunnySr: -1, sunnyPp: -1, minaSr: 0, minaOverall: null);
+            var withoutSource = EzRatingWriter.MultiSystemBaselineDebt(sunnySr: -1, sunnyPp: -1, minaSr: 0, minaPp: -1, minaOverall: null);
             Assert.That(withoutSource.NeedSunnyPp, Is.False);
             Assert.That(withoutSource.NeedMinaSr, Is.False);
+            Assert.That(withoutSource.NeedMinaPp, Is.False);
         }
 
         [Test]
-        public void Multi_system_baseline_owes_mina_sr_only_when_overall_axis_is_stored()
+        public void Multi_system_baseline_owes_mina_ratings_only_when_overall_axis_is_stored()
         {
-            var withAxis = EzRatingWriter.MultiSystemBaselineDebt(sunnySr: 0, sunnyPp: 0, minaSr: -1, minaOverall: 18);
+            var withAxis = EzRatingWriter.MultiSystemBaselineDebt(sunnySr: 0, sunnyPp: 0, minaSr: -1, minaPp: -1, minaOverall: 18);
             Assert.That(withAxis.NeedSunnyPp, Is.False);
             Assert.That(withAxis.NeedMinaSr, Is.True);
+            Assert.That(withAxis.NeedMinaPp, Is.True);
 
-            var withoutAxis = EzRatingWriter.MultiSystemBaselineDebt(sunnySr: 0, sunnyPp: 0, minaSr: -1, minaOverall: null);
+            var withoutAxis = EzRatingWriter.MultiSystemBaselineDebt(sunnySr: 0, sunnyPp: 0, minaSr: -1, minaPp: -1, minaOverall: null);
             Assert.That(withoutAxis.NeedSunnyPp, Is.False);
             Assert.That(withoutAxis.NeedMinaSr, Is.False);
+            Assert.That(withoutAxis.NeedMinaPp, Is.False);
+        }
+
+        [Test]
+        public void Multi_system_baseline_owes_mina_pp_when_only_pp_is_missing()
+        {
+            var debt = EzRatingWriter.MultiSystemBaselineDebt(sunnySr: 0, sunnyPp: 0, minaSr: 4, minaPp: -1, minaOverall: 18);
+
+            Assert.That(debt.NeedMinaSr, Is.False);
+            Assert.That(debt.NeedMinaPp, Is.True);
         }
 
         [Test]
         public void Multi_system_baseline_ignores_charts_with_neither_source()
         {
-            var debt = EzRatingWriter.MultiSystemBaselineDebt(sunnySr: -1, sunnyPp: -1, minaSr: -1, minaOverall: null);
+            var debt = EzRatingWriter.MultiSystemBaselineDebt(sunnySr: -1, sunnyPp: -1, minaSr: -1, minaPp: -1, minaOverall: null);
             Assert.That(debt.NeedSunnyPp, Is.False);
             Assert.That(debt.NeedMinaSr, Is.False);
+            Assert.That(debt.NeedMinaPp, Is.False);
         }
 
         private static Guid seedBeatmap(RealmAccess realm, double starRating)

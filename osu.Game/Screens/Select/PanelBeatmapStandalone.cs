@@ -19,6 +19,8 @@ using osu.Game.Beatmaps.Drawables;
 using osu.Game.EzOsuGame.Analysis;
 using osu.Game.EzOsuGame.Beatmaps;
 using osu.Game.EzOsuGame.Configuration;
+using osu.Game.EzOsuGame.Skills;
+using osu.Game.EzOsuGame.Skills.Dan;
 using osu.Game.EzOsuGame.Skills.SSR;
 using osu.Game.EzOsuGame.UI;
 using osu.Game.EzOsuGame.UserInterface;
@@ -78,7 +80,10 @@ namespace osu.Game.Screens.Select
         private EzDisplaySkillsDan ezDisplaySkillsDan = null!;
 
         private IBindable<EzAnalysisResult>? ezAnalysisBindable;
+        private IBindable<EzChartDanVerdict?>? chartDanBindable;
+        private IBindable<EzSkillTag[]>? skillTagBindable;
         private CancellationTokenSource? ezAnalysisCancellationSource;
+        private bool readoutsWereVisible;
         private Bindable<string>? analysisSystemSelection;
 
         private string? scratchText;
@@ -334,7 +339,7 @@ namespace osu.Game.Screens.Select
                 updateKeyCount();
             }, true);
 
-            mods.BindValueChanged(_ => updateKeyCount(), true);
+            mods.BindValueChanged(onModsChanged, true);
 
             // Mania's pill follows the selection between Sunny and Mina; the other rulesets ignore it.
             analysisSystemSelection = ezConfig.GetBindable<string>(Ez2Setting.AnalysisSystemSelection);
@@ -347,8 +352,12 @@ namespace osu.Game.Screens.Select
             Selected.BindValueChanged(s =>
             {
                 Expanded.Value = s.NewValue;
-                ezDisplayTag.Selected = s.NewValue;
             }, true);
+        }
+
+        private void onModsChanged(ValueChangedEvent<IReadOnlyList<Mod>> _)
+        {
+            updateKeyCount();
         }
 
         protected override void PrepareForUse()
@@ -357,7 +366,8 @@ namespace osu.Game.Screens.Select
 
             var beatmapSet = beatmap.BeatmapSet!;
 
-            scheduledBackgroundRetrieval = Scheduler.AddDelayed(b => beatmapBackground.Beatmap = beatmaps.GetWorkingBeatmap(b), beatmap, 50);
+            scheduledBackgroundRetrieval?.Cancel();
+            scheduledBackgroundRetrieval = Scheduler.AddDelayed(b => beatmapBackground.Beatmap = beatmaps.GetWorkingBeatmapIfNotCached(b), beatmap, 50);
 
             titleText.Text = new RomanisableString(beatmap.Metadata.TitleUnicode, beatmap.Metadata.Title);
             artistText.Text = new RomanisableString(beatmap.Metadata.ArtistUnicode, beatmap.Metadata.Artist);
@@ -379,8 +389,7 @@ namespace osu.Game.Screens.Select
             updateKeyCount();
 
             resetEzDisplay();
-            ezDisplaySkillsDan.Beatmap = beatmap;
-            ezDisplayTag.Beatmap = beatmap;
+            ezDisplayTag.SetBeatmapMetadata(beatmap);
 
             updateEzDisplay();
 
@@ -454,11 +463,17 @@ namespace osu.Game.Screens.Select
             ezAnalysisCancellationSource?.Dispose();
             ezAnalysisCancellationSource = null;
 
+            chartDanBindable?.UnbindAll();
+            chartDanBindable = null;
+            skillTagBindable?.UnbindAll();
+            skillTagBindable = null;
+
             if (!resetDisplay)
                 return;
 
-            ezDisplaySkillsDan.Beatmap = null;
-            ezDisplayTag.Beatmap = null;
+            ezDisplaySkillsDan.ApplyChartDan(null);
+            ezDisplayTag.SetBeatmapMetadata(null);
+            ezDisplayTag.SetSkillTags([]);
             scratchText = null;
 
             displaySR.Current.Value = null;
@@ -490,7 +505,7 @@ namespace osu.Game.Screens.Select
 
         private void updateKPS(EzAnalysisResult ezAnalysisResult)
         {
-            if (Item == null)
+            if (Item == null || Item.IsVisible != true)
                 return;
 
             updateEzDisplay();
@@ -530,6 +545,20 @@ namespace osu.Game.Screens.Select
 
             ezAnalysisBindable = ezAnalysisCache.GetBindableAnalysis(beatmap, ezAnalysisCancellationSource.Token, SongSelect.DIFFICULTY_CALCULATION_DEBOUNCE);
             ezAnalysisBindable.BindValueChanged(result => updateKPS(result.NewValue), true);
+
+            chartDanBindable = ezAnalysisCache.GetBindableChartDan(beatmap, ezAnalysisCancellationSource.Token);
+            chartDanBindable.BindValueChanged(verdict =>
+            {
+                if (Item?.IsVisible == true)
+                    ezDisplaySkillsDan.ApplyChartDan(verdict.NewValue);
+            }, true);
+
+            skillTagBindable = ezAnalysisCache.GetBindableSkillTags(beatmap, ezAnalysisCancellationSource.Token);
+            skillTagBindable.BindValueChanged(tags =>
+            {
+                if (Item?.IsVisible == true)
+                    ezDisplayTag.SetSkillTags(tags.NewValue);
+            }, true);
         }
 
         private void computeStarRating()
@@ -562,11 +591,27 @@ namespace osu.Game.Screens.Select
             updateEzDisplay();
         }
 
+        private void applyHeldReadouts()
+        {
+            if (starDifficultyBindable != null)
+                applyPanelDifficulty(starDifficultyBindable.Value);
+
+            if (ezAnalysisBindable != null)
+                updateKPS(ezAnalysisBindable.Value);
+
+            if (chartDanBindable != null)
+                ezDisplaySkillsDan.ApplyChartDan(chartDanBindable.Value);
+
+            if (skillTagBindable != null)
+                ezDisplayTag.SetSkillTags(skillTagBindable.Value);
+        }
+
         protected override void Update()
         {
             base.Update();
 
-            if (Item?.IsVisible != true)
+            // Item is cleared as soon as the carousel releases the panel, before the fade returns it to the pool.
+            if (Item == null)
             {
                 starDifficultyCancellationSource?.Cancel();
                 starDifficultyCancellationSource?.Dispose();
@@ -576,6 +621,13 @@ namespace osu.Game.Screens.Select
                 ezAnalysisCancellationSource?.Dispose();
                 ezAnalysisCancellationSource = null;
             }
+
+            bool visible = Item?.IsVisible == true;
+
+            if (visible && !readoutsWereVisible)
+                applyHeldReadouts();
+
+            readoutsWereVisible = visible;
 
             // Dirty hack to make sure we don't take up spacing in parent fill flow when not displaying a rank.
             // I can't find a better way to do this.
