@@ -59,7 +59,6 @@ namespace osu.Game.Screens.Select
             private StarRatingDisplay starRatingDisplay => dualDifficultyDisplay.Official;
 
             private EzDualDifficultyDisplay dualDifficultyDisplay = null!;
-            private EzMetricVariantChip variantChip = null!;
             private FillFlowContainer nameLine = null!;
             private OsuSpriteText difficultyText = null!;
             private OsuSpriteText mappedByText = null!;
@@ -180,7 +179,7 @@ namespace osu.Game.Screens.Select
                                             Margin = new MarginPadding { Left = 8f, Right = 10f },
                                         },
                                         Empty(),
-                                        variantChip = new EzMetricVariantChip
+                                        new EzMetricVariantChip
                                         {
                                             Anchor = Anchor.CentreLeft,
                                             Origin = Anchor.CentreLeft,
@@ -265,11 +264,16 @@ namespace osu.Game.Screens.Select
                 beatmap.BindValueChanged(_ => Scheduler.AddOnce(updateDisplay));
                 ruleset.BindValueChanged(_ => Scheduler.AddOnce(updateDisplay));
 
+                bool initialModsBinding = true;
                 mods.BindValueChanged(m =>
                 {
+                    bool isInitialBinding = initialModsBinding;
+                    initialModsBinding = false;
+
                     settingChangeTracker?.Dispose();
 
-                    updateDifficultyStatistics();
+                    if (!isInitialBinding)
+                        updateDifficultyStatistics();
 
                     if (m.NewValue.Any())
                     {

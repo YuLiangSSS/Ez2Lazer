@@ -32,6 +32,14 @@ namespace osu.Game.EzOsuGame.Localization
         public static readonly EzLocalizationManager.EzLocalisableString SETTINGS_TITLE = new EzLocalizationManager.EzLocalisableString("设置", "Settings");
         public static readonly EzLocalizationManager.EzLocalisableString SAVE_BUTTON = new EzLocalizationManager.EzLocalisableString("保存", "Save");
         public static readonly EzLocalizationManager.EzLocalisableString CANCEL_BUTTON = new EzLocalizationManager.EzLocalisableString("取消", "Cancel");
+        public static readonly EzLocalizationManager.EzLocalisableString EXIT_RESTART_SECTION_HEADER = new EzLocalizationManager.EzLocalisableString("关闭&重启", "Exit & Restart");
+        public static readonly EzLocalizationManager.EzLocalisableString SOFT_RESTART_BUTTON = new EzLocalizationManager.EzLocalisableString("重启游戏...", "Restart game...");
+        public static readonly EzLocalizationManager.EzLocalisableString EXIT_GAME_BUTTON = new EzLocalizationManager.EzLocalisableString("退出游戏...", "Exit game...");
+        public static readonly EzLocalizationManager.EzLocalisableString SOFT_RESTART_CONFIRM_HEADER = new EzLocalizationManager.EzLocalisableString("确认软重启游戏？", "Restart the game in-process?");
+        public static readonly EzLocalizationManager.EzLocalisableString SOFT_RESTART_CONFIRM_BODY = new EzLocalizationManager.EzLocalisableString(
+            "游戏窗口会关闭并重新加载，但程序进程会保持运行。",
+            "The game window will close and reopen while the application process remains running.");
+        public static readonly EzLocalizationManager.EzLocalisableString SOFT_RESTART_CONFIRM_BUTTON = new EzLocalizationManager.EzLocalisableString("重新启动", "Restart");
 
         public static readonly EzLocalizationManager.EzLocalisableString GAMEPLAY_OBJECT_ANTIALIASING = new EzLocalizationManager.EzLocalisableString("游戏物件抗锯齿", "Gameplay object anti-aliasing");
 
@@ -404,12 +412,31 @@ namespace osu.Game.EzOsuGame.Localization
             + "\nThe official brightness multiplier still applies (50% normally, 40% while a score panel is expanded), so the result looks darker than the percentage alone suggests."
             + "\nWhen disabled, the official behaviour is kept (the gameplay \"Background dim\" is used).");
 
+        public static readonly EzLocalizationManager.EzLocalisableString UI_FONT_SUBSECTION_HEADER =
+            new EzLocalizationManager.EzLocalisableString("字体", "Font");
+
         public static readonly EzLocalizationManager.EzLocalisableString UI_FONT_MODIFY =
             new EzLocalizationManager.EzLocalisableString("修改字体", "Modify fonts");
 
         public static readonly EzLocalizationManager.EzLocalisableString UI_FONT_MODIFY_TOOLTIP = new EzLocalizationManager.EzLocalisableString(
             "选择系统字体：英文主字体 + 本地化缺字回退 + 系统 emoji（空=平台自动）。英语界面时英/本地化合一。更改下次启动生效。",
             "Pick system fonts: English primary + localized fallback + system emoji (empty = platform auto). English UI merges EN/localized. Applies on next launch.");
+
+        public static readonly EzLocalizationManager.EzLocalisableString GLYPH_RENDERING_MODE =
+            new EzLocalizationManager.EzLocalisableString("字形渲染模式", "Glyph rendering mode");
+
+        public static readonly EzLocalizationManager.EzLocalisableString GLYPH_RENDERING_MODE_TOOLTIP = new EzLocalizationManager.EzLocalisableString(
+            "控制 SpriteText 字形的纹理存储方式。RGBA 为传统逐字形纹理；R8 在支持的渲染器上优先使用共享单色图集；自动由框架按渲染器选择。",
+            "How SpriteText stores glyph coverage. RGBA uses per-glyph textures; R8 prefers a shared monochrome atlas when supported; Automatic lets the framework choose by renderer.");
+
+        public static readonly EzLocalizationManager.EzLocalisableString GLYPH_RENDERING_MODE_AUTOMATIC =
+            new EzLocalizationManager.EzLocalisableString("自动", "Automatic");
+
+        public static readonly EzLocalizationManager.EzLocalisableString GLYPH_RENDERING_MODE_RGBA =
+            new EzLocalizationManager.EzLocalisableString("RGBA 字形", "RGBA glyph");
+
+        public static readonly EzLocalizationManager.EzLocalisableString GLYPH_RENDERING_MODE_R8 =
+            new EzLocalizationManager.EzLocalisableString("R8 字形图集", "R8 glyph atlas");
 
         public static readonly EzLocalizationManager.EzLocalisableString UI_FONT_DIALOG_HEADER =
             new EzLocalizationManager.EzLocalisableString("字体设置", "Font settings");

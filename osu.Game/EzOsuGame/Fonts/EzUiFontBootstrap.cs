@@ -16,12 +16,16 @@ namespace osu.Game.EzOsuGame.Fonts
     /// </summary>
     public static class EzUiFontBootstrap
     {
-        private static bool systemEmojiRegistered;
         private static bool localizedFallbacksRegistered;
+
+        internal static void PrepareForNewGameInstance()
+        {
+            localizedFallbacksRegistered = false;
+        }
 
         /// <summary>
         /// Registers localized (CJK etc.) outline fonts into the empty-name fallback chain.
-        /// Must run before packaged Noto TTF so missing glyphs prefer the user's system localized face.
+        /// Must run before packaged HarmonyOS TTF so missing glyphs prefer the user's system localized face.
         /// </summary>
         public static void RegisterLocalizedFallbacks(OsuGameBase game, Ez2ConfigManager ezConfig)
         {
@@ -42,18 +46,11 @@ namespace osu.Game.EzOsuGame.Fonts
         }
 
         /// <summary>
-        /// Registers the platform / configured colour emoji font into the global FontStore fallback chain.
-        /// Must run before packaged colour emoji. Empty config = auto-detect; otherwise use the chosen family.
+        /// Resolves the configured or auto-detected colour emoji face for <see cref="EzUiFontIds.EMOJI"/>.
         /// </summary>
-        public static void RegisterSystemEmojiFallback(OsuGameBase game, Ez2ConfigManager ezConfig)
+        public static EzSystemFontEntry? ResolveConfiguredEmojiEntry(Ez2ConfigManager ezConfig)
         {
-            ArgumentNullException.ThrowIfNull(game);
             ArgumentNullException.ThrowIfNull(ezConfig);
-
-            if (systemEmojiRegistered)
-                return;
-
-            systemEmojiRegistered = true;
 
             string configured = ezConfig.Get<string>(Ez2Setting.UiFontEmoji);
             EzSystemFontEntry? entry = null;
@@ -64,25 +61,14 @@ namespace osu.Game.EzOsuGame.Fonts
 
                 if (entry == null)
                     Logger.Log($"Ez system emoji: configured family '{configured}' not found; falling back to platform auto-detect.", Ez2ConfigManager.LOGGER_NAME);
+                else if (!EzSystemEmojiFace.IsOutlineUsable(entry.Value.Path, entry.Value.FaceIndex))
+                {
+                    Logger.Log($"Ez system emoji: configured family '{configured}' cannot load as UI outline; falling back to platform auto-detect.", Ez2ConfigManager.LOGGER_NAME);
+                    entry = null;
+                }
             }
 
-            entry ??= EzSystemFontCatalog.FindSystemEmojiFont();
-
-            if (entry == null)
-            {
-                Logger.Log("Ez system emoji: no platform emoji font found; packaged emoji remains fallback.", Ez2ConfigManager.LOGGER_NAME);
-                return;
-            }
-
-            try
-            {
-                game.AddOutlineFontFromFile(entry.Value.Path, EzUiFontIds.EMOJI, entry.Value.FaceIndex);
-                Logger.Log($"Ez system emoji: {entry.Value.Family} -> {EzUiFontIds.EMOJI} ({entry.Value.Path})", Ez2ConfigManager.LOGGER_NAME);
-            }
-            catch (Exception ex)
-            {
-                Logger.Log($"Ez system emoji: failed to load '{entry.Value.Path}': {ex.Message}", Ez2ConfigManager.LOGGER_NAME, LogLevel.Important);
-            }
+            return entry ?? EzSystemFontCatalog.FindSystemEmojiFont();
         }
 
         /// <summary>
@@ -97,32 +83,32 @@ namespace osu.Game.EzOsuGame.Fonts
             bool gameplayBold = ezConfig.Get<bool>(Ez2Setting.UiFontGameplayBold);
             bool gameplayItalic = ezConfig.Get<bool>(Ez2Setting.UiFontGameplayItalic);
 
-            EzGameplayFont.Configure(false, gameplayBold, italic: false);
+            EzGameplayFont.Configure(false, gameplayBold, gameplayItalic);
             OsuFont.ClearFamilyOverrides();
             OsuFont.ClearFontStyleOverrides();
 
             var stopwatch = Stopwatch.StartNew();
             int resolved = 0;
 
-            bool defaultFontResolved = tryApplySlot(game, Typeface.Torus, EzUiFontIds.UI_DEFAULT, ezConfig.Get<string>(Ez2Setting.UiFontDefault));
-            bool titleFontResolved = tryApplySlot(game, Typeface.TorusAlternate, EzUiFontIds.TITLE_ALTERNATE, ezConfig.Get<string>(Ez2Setting.UiFontTitleAlternate));
-            bool numericFontResolved = tryApplySlot(game, Typeface.Venera, EzUiFontIds.NUMERIC, ezConfig.Get<string>(Ez2Setting.UiFontNumeric));
+            bool defaultFontResolved = tryApplySlot(game, Typeface.UiDefault, EzUiFontIds.UI_DEFAULT, ezConfig.Get<string>(Ez2Setting.UiFontDefault));
+            bool titleFontResolved = tryApplySlot(game, Typeface.TitleAlternate, EzUiFontIds.TITLE_ALTERNATE, ezConfig.Get<string>(Ez2Setting.UiFontTitleAlternate));
+            bool numericFontResolved = tryApplySlot(game, Typeface.Numeric, EzUiFontIds.NUMERIC, ezConfig.Get<string>(Ez2Setting.UiFontNumeric));
             if (defaultFontResolved) resolved++;
             if (titleFontResolved) resolved++;
             if (numericFontResolved) resolved++;
 
             OsuFont.SetFontStyleOverride(
-                Typeface.Torus,
+                Typeface.UiDefault,
                 ezConfig.Get<bool>(Ez2Setting.UiFontDefaultBold),
-                defaultFontResolved && ezConfig.Get<bool>(Ez2Setting.UiFontDefaultItalic));
+                ezConfig.Get<bool>(Ez2Setting.UiFontDefaultItalic));
             OsuFont.SetFontStyleOverride(
-                Typeface.TorusAlternate,
+                Typeface.TitleAlternate,
                 ezConfig.Get<bool>(Ez2Setting.UiFontTitleAlternateBold),
-                titleFontResolved && ezConfig.Get<bool>(Ez2Setting.UiFontTitleAlternateItalic));
+                ezConfig.Get<bool>(Ez2Setting.UiFontTitleAlternateItalic));
             OsuFont.SetFontStyleOverride(
-                Typeface.Venera,
+                Typeface.Numeric,
                 ezConfig.Get<bool>(Ez2Setting.UiFontNumericBold),
-                numericFontResolved && ezConfig.Get<bool>(Ez2Setting.UiFontNumericItalic));
+                ezConfig.Get<bool>(Ez2Setting.UiFontNumericItalic));
 
             if (tryRegisterGameplayFont(game,
                     ezConfig.Get<string>(Ez2Setting.UiFontGameplay),

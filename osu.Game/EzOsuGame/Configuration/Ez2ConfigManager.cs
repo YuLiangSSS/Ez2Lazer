@@ -122,6 +122,7 @@ namespace osu.Game.EzOsuGame.Configuration
             SetDefault(Ez2Setting.MenuLogoPath, @"Menu/logo");
             SetDefault(Ez2Setting.MenuLogoText, "(´・ω・｀),120");
             SetDefault(Ez2Setting.MenuLogoVisualisationStyle, EzLogoVisualisationStyle.RadialBars);
+            SetDefault(Ez2Setting.ToolbarMusicPlayerStyle, EzToolbarMusicPlayerStyle.B);
             SetDefault(Ez2Setting.MenuLogoBackdropStyle, EzLogoBackdropStyle.Acrylic);
             SetDefault(Ez2Setting.MenuLogoBackdropColour, Colour4.FromHex("ff66ab"));
             SetDefault(Ez2Setting.MenuLogoBackdropBlur, 10.0, 0.0, 40.0, 1.0);
@@ -1355,16 +1356,16 @@ namespace osu.Game.EzOsuGame.Configuration
         /// </summary>
         SongSelectDimAppliesToResultsScreen,
 
-        /// <summary>English / Latin system font for default UI (empty = bundled Inter outline).</summary>
+        /// <summary>English / Latin system font for default UI (empty = bundled HarmonyOS Sans outline).</summary>
         UiFontDefault,
 
         UiFontDefaultBold,
         UiFontDefaultItalic,
 
-        /// <summary>Localized (CJK etc.) system font for default UI empty-name fallback (empty = bundled Noto TTF when present).</summary>
+        /// <summary>Localized (CJK etc.) system font for default UI empty-name fallback (empty = bundled HarmonyOS Sans when present).</summary>
         UiFontDefaultLocalized,
 
-        /// <summary>English system font for title/alternate (empty = built-in TorusAlternate).</summary>
+        /// <summary>English system font for title/alternate (empty = bundled title alternate outline).</summary>
         UiFontTitleAlternate,
 
         UiFontTitleAlternateBold,
@@ -1373,13 +1374,13 @@ namespace osu.Game.EzOsuGame.Configuration
         /// <summary>Localized system font for title/alternate empty-name fallback.</summary>
         UiFontTitleAlternateLocalized,
 
-        /// <summary>System font family for numeric display (empty = bundled Inter outline mapped to Venera ids).</summary>
+        /// <summary>System font family for numeric display (empty = bundled HarmonyOS Sans numeric lookup).</summary>
         UiFontNumeric,
 
         UiFontNumericBold,
         UiFontNumericItalic,
 
-        /// <summary>System font family for plain-text gameplay display (empty = built-in Torus Alternate).</summary>
+        /// <summary>System font family for plain-text gameplay display (empty = bundled title alternate outline).</summary>
         UiFontGameplay,
 
         UiFontGameplayBold,
@@ -1703,6 +1704,7 @@ namespace osu.Game.EzOsuGame.Configuration
         WeatherLightCurtainBrightness,
         WeatherLightCurtainFalloff,
         WeatherLightCurtainSway,
+        ToolbarMusicPlayerStyle,
     }
 
     public enum EzColumnType : byte

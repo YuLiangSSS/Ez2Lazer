@@ -8,98 +8,64 @@ using osu.Game.EzOsuGame.Configuration;
 namespace osu.Game.EzOsuGame.Fonts
 {
     /// <summary>
-    /// Registers bundled outline (TTF) UI fonts from <c>osu.Game.Resources</c>.
-    /// Stable <see cref="Graphics.Typeface"/> family ids remain aliases for existing font call sites.
+    /// Registers bundled outline fonts from <c>osu.Game.Resources</c> (<see cref="EzBundledFontPaths"/>).
     /// </summary>
     public static class EzBundledFontBootstrap
     {
-        private const string inter_variable = @"Fonts/Inter/InterVariable";
-        private const string inter_italic = @"Fonts/Inter/InterVariable-Italic";
-        private const string inter_instance_prefix = "InterVariable";
-        private const string inter_italic_instance_prefix = "InterVariableItalic";
-        private const string noto_sc_variable = @"Fonts/Noto/NotoSansSC-VF";
+        private static readonly string[] harmony_ui_roots =
+        {
+            EzUiFontIds.BUNDLED_UI_DEFAULT,
+            EzUiFontIds.BUNDLED_TITLE_ALTERNATE,
+            EzUiFontIds.BUNDLED_NUMERIC,
+        };
 
-        /// <summary>Registers bundled Inter variable fonts and their legacy family aliases.</summary>
-        public static void RegisterInter(OsuGameBase game)
+        public static void Register(OsuGameBase game)
         {
             ArgumentNullException.ThrowIfNull(game);
 
-            registerInter(game);
+            registerHarmonySansUi(game);
+            registerHarmonySymbol(game);
         }
 
-        /// <summary>Registers bundled Noto outline fonts when present in the resources package.</summary>
-        public static void RegisterNotoOutlines(OsuGameBase game)
+        private static void registerHarmonySansUi(OsuGameBase game)
         {
-            ArgumentNullException.ThrowIfNull(game);
-
-            registerNotoOutlines(game);
-        }
-
-        private static void registerInter(OsuGameBase game)
-        {
-            if (!game.ResourcesContainFont(inter_variable))
+            if (!game.ResourcesContainFont(EzBundledFontPaths.HARMONY_SANS_SC))
             {
-                Logger.Log("Bundled InterVariable missing from resources; Torus/Venera/Inter outlines unavailable.", Ez2ConfigManager.LOGGER_NAME, LogLevel.Important);
+                Logger.Log("Bundled HarmonyOS Sans SC missing from resources; UI outline fonts unavailable.", Ez2ConfigManager.LOGGER_NAME, LogLevel.Important);
                 return;
             }
 
-            var upright = game.AddVariableFont(game.Resources, inter_variable);
+            string path = game.MaterializeBundledFontToCache(EzBundledFontPaths.HARMONY_SANS_SC);
 
-            addTorusFamily(upright, $"{inter_instance_prefix}-Light", "Light");
-            addTorusFamily(upright, inter_instance_prefix, "Regular");
-            addTorusFamily(upright, $"{inter_instance_prefix}-SemiBold", "SemiBold");
-            addTorusFamily(upright, $"{inter_instance_prefix}-Bold", "Bold");
+            if (string.IsNullOrEmpty(path))
+            {
+                Logger.Log("Bundled HarmonyOS Sans SC could not be materialized.", Ez2ConfigManager.LOGGER_NAME, LogLevel.Important);
+                return;
+            }
 
-            upright.AddInstance($"{inter_instance_prefix}-Light", "Venera-Light");
-            upright.AddInstance(inter_instance_prefix, "Venera-Regular");
-            upright.AddInstance($"{inter_instance_prefix}-Bold", "Venera-Bold");
-            upright.AddInstance($"{inter_instance_prefix}-Black", "Venera-Black");
+            foreach (string root in harmony_ui_roots)
+                EzSystemFontVariantRegistry.RegisterFromPath(game, path, faceIndex: 0, root);
 
-            addInterFamily(upright, $"{inter_instance_prefix}-Light", "Light");
-            addInterFamily(upright, inter_instance_prefix, "Regular");
-            addInterFamily(upright, $"{inter_instance_prefix}-SemiBold", "SemiBold");
-            addInterFamily(upright, $"{inter_instance_prefix}-Bold", "Bold");
+            Logger.Log("Bundled HarmonyOS Sans SC registered via path (same registry as settings fonts).", Ez2ConfigManager.LOGGER_NAME);
+        }
 
-            if (!game.ResourcesContainFont(inter_italic))
+        private static void registerHarmonySymbol(OsuGameBase game)
+        {
+            if (!game.ResourcesContainFont(EzBundledFontPaths.HARMONY_SYMBOL_VF))
                 return;
 
-            var italic = game.AddVariableFont(game.Resources, inter_italic);
+            string path = game.MaterializeBundledFontToCache(EzBundledFontPaths.HARMONY_SYMBOL_VF);
 
-            addInterItalicFamily(italic, $"{inter_italic_instance_prefix}-Light", "Light");
-            addInterItalicFamily(italic, inter_italic_instance_prefix, "Regular");
-            addInterItalicFamily(italic, $"{inter_italic_instance_prefix}-SemiBold", "SemiBold");
-            addInterItalicFamily(italic, $"{inter_italic_instance_prefix}-Bold", "Bold");
-        }
-
-        private static void addTorusFamily(osu.Framework.IO.Stores.OutlineFontStore store, string instance, string suffix)
-        {
-            store.AddInstance(instance, $"Torus-{suffix}");
-            store.AddInstance(instance, $"Torus-Alternate-{suffix}");
-        }
-
-        private static void addInterFamily(osu.Framework.IO.Stores.OutlineFontStore store, string instance, string suffix)
-        {
-            store.AddInstance(instance, $"Inter-{suffix}");
-        }
-
-        private static void addInterItalicFamily(osu.Framework.IO.Stores.OutlineFontStore store, string instance, string suffix)
-        {
-            store.AddInstance(instance, $"Inter-{suffix}Italic");
-        }
-
-        private static void registerNotoOutlines(OsuGameBase game)
-        {
-            if (!game.ResourcesContainFont(noto_sc_variable))
+            if (string.IsNullOrEmpty(path))
                 return;
 
             try
             {
-                game.AddOutlineFont(game.Resources, noto_sc_variable);
-                Logger.Log("Bundled Noto Sans SC outline registered.", Ez2ConfigManager.LOGGER_NAME);
+                EzSystemFontVariantRegistry.RegisterFromPath(game, path, faceIndex: 0, EzUiFontIds.BUNDLED_SYMBOL);
             }
             catch (Exception ex)
             {
-                Logger.Log($"Bundled Noto outline skipped ({noto_sc_variable}): {ex.Message}", Ez2ConfigManager.LOGGER_NAME);
+                Logger.Log($"Bundled HMSymbolVF skipped ({EzBundledFontPaths.HARMONY_SYMBOL_VF}): {ex.Message}", Ez2ConfigManager.LOGGER_NAME);
             }
         }
     }

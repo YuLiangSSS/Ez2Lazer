@@ -214,7 +214,7 @@ namespace osu.Game.Database
                 return EzDataRebuildDispatchResult.AlreadyRunning;
             }
 
-            Task.Factory.StartNew(() => runEzRealmMetadataBackfillTask(scope, forceAll), TaskCreationOptions.LongRunning);
+            Task.Factory.StartNew(() => runEzRealmMetadataBackfillTask(scope, forceAll, showIdleMaintenanceNotifications: true), TaskCreationOptions.LongRunning);
 
             return EzDataRebuildDispatchResult.Queued;
         }
@@ -223,38 +223,47 @@ namespace osu.Game.Database
         /// Runs one scoped backfill, then drains anything deferred while it ran, repeating until nothing
         /// is pending. Requests therefore pile up as a union of scopes instead of being discarded.
         /// </summary>
-        private void runEzRealmMetadataBackfillTask(EzAnalysisSystem scope, bool forceAll)
+        private void runEzRealmMetadataBackfillTask(EzAnalysisSystem scope, bool forceAll, bool showIdleMaintenanceNotifications)
         {
-            beginEzRealmMaintenancePrepNotification();
+            if (showIdleMaintenanceNotifications)
+                beginEzRealmMaintenancePrepNotification();
 
             try
             {
                 using (skillProvider.DeferSongSelectSkillFilterNotifications())
-                {
-                    while (true)
-                    {
-                        try
-                        {
-                            if (forceAll)
-                                clearEzRealmMetadata(scope);
-
-                            runEzRealmMetadataBackfill(scope);
-                        }
-                        catch (Exception e)
-                        {
-                            // A failing scope must not strand the ones deferred behind it.
-                            Logger.Log($"Ez Realm metadata backfill failed: {e}");
-                        }
-
-                        if (!finishEzRealmMetadataBackfillOrTakeDeferred(out scope, out forceAll))
-                            return;
-                    }
-                }
+                    executeEzRealmMetadataBackfillLoop(scope, forceAll, isStartup: !showIdleMaintenanceNotifications);
             }
             finally
             {
-                finishEzRealmMaintenancePrepNotification();
+                if (showIdleMaintenanceNotifications)
+                    finishEzRealmMaintenancePrepNotification();
+
                 endEzRealmMetadataBackfill();
+            }
+        }
+
+        /// <summary>
+        /// Core backfill loop shared by startup BDSP and the manual maintenance queue.
+        /// </summary>
+        private void executeEzRealmMetadataBackfillLoop(EzAnalysisSystem scope, bool forceAll, bool isStartup)
+        {
+            while (true)
+            {
+                try
+                {
+                    if (forceAll)
+                        clearEzRealmMetadata(scope);
+
+                    runEzRealmMetadataBackfill(scope, isStartup);
+                }
+                catch (Exception e)
+                {
+                    // A failing scope must not strand the ones deferred behind it.
+                    Logger.Log($"Ez Realm metadata backfill failed: {e}");
+                }
+
+                if (!finishEzRealmMetadataBackfillOrTakeDeferred(out scope, out forceAll))
+                    return;
             }
         }
 
@@ -601,16 +610,13 @@ namespace osu.Game.Database
                     // Run Ez Realm backfill before official star population so it is not blocked for long periods.
                     if (tryBeginEzRealmMetadataBackfill())
                     {
-                        beginEzRealmMaintenancePrepNotification();
-
                         try
                         {
                             using (skillProvider.DeferSongSelectSkillFilterNotifications())
-                                runEzRealmMetadataBackfill();
+                                executeEzRealmMetadataBackfillLoop(EzAnalysisSystem.All, forceAll: false, isStartup: true);
                         }
                         finally
                         {
-                            finishEzRealmMaintenancePrepNotification();
                             endEzRealmMetadataBackfill();
                         }
                     }
@@ -712,8 +718,6 @@ namespace osu.Game.Database
                 }
             }
         }
-
-        private void runEzRealmMetadataBackfill() => runEzRealmMetadataBackfill(EzAnalysisSystem.All, isStartup: true);
 
         private void runEzRealmMetadataBackfill(EzAnalysisSystem scope, bool isStartup = false)
         {
@@ -1408,19 +1412,13 @@ namespace osu.Game.Database
         }
 
         /// <summary>
-        /// Fills the official star (and pp when the calculator can produce one) for charts that have never been rated.
+        /// Fills incomplete official star/PP pairs selected by <see cref="EzRatingWriter.NeedsOfficialBackfill"/>.
         /// </summary>
-        /// <remarks>
-        /// Selection is <c>StarRating &lt; 0</c> only: both halves come from one difficulty calculation, so a chart
-        /// that already holds a star is settled even when its pp stayed at the empty sentinel. A chart that cannot be
-        /// loaded is stamped with zero (see <see cref="EzRatingWriter.MarkProcessingFailed"/>) so the next automatic
-        /// pass skips it; a manual force rebuild clears back to <c>-1</c> and retries.
-        /// </remarks>
         private void populateUpstreamAnalysis()
         {
             HashSet<Guid> beatmapIds = new HashSet<Guid>();
 
-            Logger.Log("Querying for beatmaps with missing official star ratings...");
+            Logger.Log("Querying for beatmaps with an incomplete official star/PP pair...");
 
             realmAccess.Run(r =>
             {
@@ -1454,7 +1452,7 @@ namespace osu.Game.Database
                     return false;
 
                 bool computed = EzAnalysisComputation.TryComputeOfficialBaseline(beatmapManager, beatmap, CancellationToken.None,
-                    out double starRating, out double performancePoints);
+                    out double starRating, out double performancePoints, out var performanceCalculatorStatus);
 
                 if (!computed)
                 {
@@ -1468,8 +1466,21 @@ namespace osu.Game.Database
 
                 realmAccess.Write(r =>
                 {
-                    if (r.Find<BeatmapInfo>(id) is BeatmapInfo liveBeatmapInfo)
-                        EzRatingWriter.Write(liveBeatmapInfo, EzAnalysisSystem.Official, starRating, performancePoints >= 0 ? performancePoints : null);
+                    if (r.Find<BeatmapInfo>(id) is not BeatmapInfo liveBeatmapInfo)
+                        return;
+
+                    bool settleMissingPp = performanceCalculatorStatus
+                        != EzAnalysisComputation.OfficialPerformanceCalculatorStatus.InitFailed;
+
+                    if (performanceCalculatorStatus == EzAnalysisComputation.OfficialPerformanceCalculatorStatus.InitFailed)
+                    {
+                        Logger.Log(
+                            $"Official backfill: performance calculator init failed for beatmap {id} ruleset {liveBeatmapInfo.Ruleset}; leaving PerformancePoints={liveBeatmapInfo.PerformancePoints}",
+                            LoggingTarget.Database, LogLevel.Debug);
+                    }
+
+                    EzRatingWriter.WriteComputedPair(liveBeatmapInfo, EzAnalysisSystem.Official, starRating, performancePoints,
+                        settleUnusableStar: true, settleUnusablePp: settleMissingPp);
                 });
 
                 ((IWorkingBeatmapCache)beatmapManager).Invalidate(beatmap);
