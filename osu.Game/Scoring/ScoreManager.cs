@@ -118,6 +118,12 @@ namespace osu.Game.Scoring
 
             if (databasedScoreInfo == null)
             {
+                bool hasHash = originalScoreInfo is ScoreInfo scoreWithHash && !string.IsNullOrEmpty(scoreWithHash.Hash);
+                bool hasOnlineId = originalScoreInfo.OnlineID > 0 || originalScoreInfo.LegacyOnlineID > 0;
+
+                if (!hasHash && !hasOnlineId)
+                    return null;
+
                 Logger.Log("The requested score could not be found locally.", LoggingTarget.Information);
                 return null;
             }
@@ -230,7 +236,7 @@ namespace osu.Game.Scoring
         /// The <see cref="IScoreInfo"/> is re-retrieved from the database to ensure all the required data
         /// for exporting a replay are present (may have missing properties if it was retrieved from online data).
         /// </remarks>
-        public Task Export(ScoreInfo scoreInfo)
+        public Task Export(IScoreInfo scoreInfo)
         {
             ScoreInfo? databasedScoreInfo = getDatabasedScoreInfo(scoreInfo);
 

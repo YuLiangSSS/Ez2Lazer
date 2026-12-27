@@ -68,6 +68,14 @@ namespace osu.Game.Skinning
 
         public Texture? GetTexture(string componentName) => GetTexture(componentName, default, default);
 
+        /// <summary>
+        /// Opens a file from this skin or its fallback store.
+        /// The caller owns the returned stream and must dispose it.
+        /// </summary>
+        /// <param name="fileName">The file name to open.</param>
+        /// <returns>A readable stream, or <c>null</c> when the file is not present.</returns>
+        public virtual Stream? GetStream(string fileName) => store.GetStream(fileName);
+
         public abstract Texture? GetTexture(string componentName, WrapMode wrapModeS, WrapMode wrapModeT);
 
         public abstract IBindable<TValue>? GetConfig<TLookup, TValue>(TLookup lookup)
@@ -311,7 +319,7 @@ namespace osu.Game.Skinning
             try
             {
                 // First attempt to deserialise using the new SkinLayoutInfo format
-                layout = JsonConvert.DeserializeObject<SkinLayoutInfo>(jsonContent);
+                layout = SkinLayoutInfo.Deserialize(jsonContent);
             }
             catch (Exception ex)
             {
@@ -323,7 +331,7 @@ namespace osu.Game.Skinning
             {
                 try
                 {
-                    var deserializedContent = JsonConvert.DeserializeObject<IEnumerable<SerialisedDrawableInfo>>(jsonContent)?.ToArray();
+                    var deserializedContent = JsonConvert.DeserializeObject<IEnumerable<SerialisedDrawableInfo>>(jsonContent)?.Where(d => d != null).ToArray();
 
                     if (deserializedContent != null)
                     {

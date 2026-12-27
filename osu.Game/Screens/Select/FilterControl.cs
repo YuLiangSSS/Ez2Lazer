@@ -5,12 +5,14 @@ using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Linq;
+using System.Text.Json;
 using osu.Framework.Allocation;
 using osu.Framework.Bindables;
 using osu.Framework.Extensions;
 using osu.Framework.Extensions.Color4Extensions;
 using osu.Framework.Graphics;
 using osu.Framework.Graphics.Containers;
+using osu.Framework.Graphics.Cursor;
 using osu.Framework.Graphics.Shapes;
 using osu.Framework.Graphics.Sprites;
 using osu.Framework.Input;
@@ -34,6 +36,7 @@ using osu.Game.EzOsuGame.UI;
 using osu.Game.EzOsuGame.UserInterface;
 using osu.Game.Graphics;
 using osu.Game.Graphics.Containers;
+using osu.Game.Graphics.Sprites;
 using osu.Game.Graphics.UserInterface;
 using osu.Game.Graphics.UserInterfaceV2;
 using osu.Game.Input.Bindings;
@@ -74,6 +77,7 @@ namespace osu.Game.Screens.Select
         private readonly Bindable<string> configCollectionFilter = new Bindable<string>();
         private Bindable<string> configSkillSortAxis = null!;
         private Bindable<string> configSkillGroupAxis = null!;
+        private ScheduledDelegate? searchHistorySaveTask;
 
         /// <summary>
         /// Relay for wedge right-radar mode. <see cref="SongSelect"/> sets <see cref="Bindable{T}.BindTarget"/> to <see cref="BeatmapDetailsArea.RightRadarMode"/>.
@@ -91,6 +95,26 @@ namespace osu.Game.Screens.Select
         /// An optional method which can force certain criteria adjustments.
         /// </summary>
         public Action<FilterCriteria>? ApplyRequiredCriteria { get; set; }
+
+        private FilterControlKeyModeOverride? keyModeFilterOverride;
+
+        /// <summary>
+        /// Optional replacement for the CS / keys chips in this filter control.
+        /// </summary>
+        public FilterControlKeyModeOverride? KeyModeFilterOverride
+        {
+            get => keyModeFilterOverride;
+            set
+            {
+                keyModeFilterOverride = value;
+
+                if (csSelector != null)
+                    csSelector.ApplyOverride(value);
+
+                if (IsLoaded)
+                    updateCriteria();
+            }
+        }
 
         [Resolved]
         private ISongSelect? songSelect { get; set; }
@@ -123,8 +147,9 @@ namespace osu.Game.Screens.Select
         private IDisposable? collectionsSubscription;
 
         [BackgroundDependencyLoader]
-        private void load(IAPIProvider api)
+        private void load(IAPIProvider api, Ez2ConfigManager configManager)
         {
+            ezConfig = configManager;
             sortDirection = ezConfig.GetBindable<SortDirection>(Ez2Setting.SongSelectSortDirection);
 
             RelativeSizeAxes = Axes.X;
@@ -173,6 +198,9 @@ namespace osu.Game.Screens.Select
                                         RelativeSizeAxes = Axes.X,
                                         HoldFocus = true,
                                         ScopedBeatmapSet = { BindTarget = ScopedBeatmapSet },
+                                        SaveHistory = SaveSearchHistory,
+                                        LoadHistory = loadSearchHistory,
+                                        TogglePinnedSearch = togglePinnedSearch,
                                     },
                                 },
                                 new GridContainer
@@ -358,22 +386,30 @@ namespace osu.Game.Screens.Select
             configSkillGroupAxis = ezConfig.GetBindable<string>(Ez2Setting.SongSelectSkillGroupAxis);
             sortDirection.ValueChanged += onSortDirectionChanged;
 
+            sortDropdown.SyncRuleset();
+            groupDropdown.SyncRuleset();
+
             ruleset.BindValueChanged(_ =>
             {
                 // 切模式会顺带刷新技能轴和分组。那些控件自己也会请求筛选，这里收成一次。
-                criteriaUpdateSuppression++;
-
-                try
+                Schedule(() =>
                 {
-                    refreshSkillAxisDropdowns();
-                    updateEzControlVisibility();
-                }
-                finally
-                {
-                    criteriaUpdateSuppression--;
-                }
+                    criteriaUpdateSuppression++;
 
-                updateCriteria();
+                    try
+                    {
+                        sortDropdown.RefreshAvailableItems();
+                        groupDropdown.RefreshAvailableItems();
+                        refreshSkillAxisDropdowns();
+                        updateEzControlVisibility();
+                    }
+                    finally
+                    {
+                        criteriaUpdateSuppression--;
+                    }
+
+                    updateCriteria();
+                });
             });
             RightRadarMode.BindValueChanged(_ =>
             {
@@ -400,6 +436,8 @@ namespace osu.Game.Screens.Select
 
             searchTextBox.Current.BindValueChanged(_ =>
             {
+                searchHistorySaveTask?.Cancel();
+                searchHistorySaveTask = Scheduler.AddDelayed(() => saveSearchHistory(searchTextBox.Current.Value), 1000);
                 updateCriteria();
                 updateVisibleResultsActionAvailability();
             });
@@ -459,6 +497,7 @@ namespace osu.Game.Screens.Select
             localUserFavouriteBeatmapSets.BindCollectionChanged((_, _) => updateCriteria());
             ScopedBeatmapSet.BindValueChanged(_ => updateCriteria(clearScopedSet: false));
 
+            csSelector.ApplyOverride(keyModeFilterOverride);
             csSelector.Current.BindValueChanged(_ => updateCriteria());
             ezAnalysisFilterButton.Active.BindValueChanged(_ => updateCriteria());
 
@@ -470,6 +509,13 @@ namespace osu.Game.Screens.Select
 
         private void updateEzControlVisibility()
         {
+            if (keyModeFilterOverride != null)
+            {
+                csSelector.Show();
+                updateSkillAxisDropdownVisibility();
+                return;
+            }
+
             int id = ruleset.Value.OnlineID;
 
             if (id == 3)
@@ -696,6 +742,81 @@ namespace osu.Game.Screens.Select
             searchTextBox.Current.Value = query;
         }
 
+        public void SaveSearchHistory()
+        {
+            searchHistorySaveTask?.Cancel();
+            saveSearchHistory(searchTextBox.Current.Value);
+        }
+
+        private IReadOnlyList<SearchHistoryEntry> loadSearchHistory()
+        {
+            List<string> pinned = readSearchList(Ez2Setting.SongSelectPinnedSearches);
+            List<string> history = readSearchList(Ez2Setting.SongSelectSearchHistory);
+
+            history.RemoveAll(query => pinned.Contains(query, StringComparer.OrdinalIgnoreCase));
+
+            return pinned.Select(query => new SearchHistoryEntry(query, true))
+                         .Concat(history.Take(20).Select(query => new SearchHistoryEntry(query, false)))
+                         .ToList();
+        }
+
+        private List<string> readSearchList(Ez2Setting setting)
+        {
+            try
+            {
+                return JsonSerializer.Deserialize<List<string>>(ezConfig.Get<string>(setting)) ?? new List<string>();
+            }
+            catch (JsonException)
+            {
+                return new List<string>();
+            }
+        }
+
+        private void togglePinnedSearch(string query)
+        {
+            List<string> pinned = readSearchList(Ez2Setting.SongSelectPinnedSearches);
+            bool wasPinned = pinned.RemoveAll(item => string.Equals(item, query, StringComparison.OrdinalIgnoreCase)) > 0;
+
+            if (!wasPinned)
+            {
+                pinned.Insert(0, query);
+                List<string> history = readSearchList(Ez2Setting.SongSelectSearchHistory);
+                history.RemoveAll(item => string.Equals(item, query, StringComparison.OrdinalIgnoreCase));
+                ezConfig.SetValue(Ez2Setting.SongSelectSearchHistory, JsonSerializer.Serialize(history.Take(20)));
+            }
+            else
+            {
+                ezConfig.SetValue(Ez2Setting.SongSelectPinnedSearches, JsonSerializer.Serialize(pinned));
+                saveSearchHistory(query);
+                return;
+            }
+
+            ezConfig.SetValue(Ez2Setting.SongSelectPinnedSearches, JsonSerializer.Serialize(pinned));
+        }
+
+        private void saveSearchHistory(string query)
+        {
+            query = query.Trim();
+            if (query.Length == 0)
+                return;
+
+            List<string> history = readSearchList(Ez2Setting.SongSelectSearchHistory);
+            List<string> pinned = readSearchList(Ez2Setting.SongSelectPinnedSearches);
+
+            bool queryIsPinned = pinned.Contains(query, StringComparer.OrdinalIgnoreCase);
+            history.RemoveAll(item => pinned.Contains(item, StringComparer.OrdinalIgnoreCase));
+
+            if (queryIsPinned)
+            {
+                ezConfig.SetValue(Ez2Setting.SongSelectSearchHistory, JsonSerializer.Serialize(history.Take(20)));
+                return;
+            }
+
+            history.RemoveAll(item => string.Equals(item, query, StringComparison.OrdinalIgnoreCase));
+            history.Insert(0, query);
+            ezConfig.SetValue(Ez2Setting.SongSelectSearchHistory, JsonSerializer.Serialize(history.Take(20)));
+        }
+
         /// <summary>
         /// Set the query to the search text box.
         /// </summary>
@@ -729,8 +850,12 @@ namespace osu.Game.Screens.Select
             public IBindable<BeatmapSetInfo?> ScopedBeatmapSet { get; } = new Bindable<BeatmapSetInfo?>();
 
             public Action? VisibleResultsAction { get; set; }
+            public Action? SaveHistory { get; set; }
+            public Func<IReadOnlyList<SearchHistoryEntry>>? LoadHistory { get; set; }
+            public Action<string>? TogglePinnedSearch { get; set; }
 
             private readonly BatchAddToCollectionButton batchAddToCollectionButton;
+            private readonly SearchHistoryButton searchHistoryButton;
 
             public SongSelectSearchTextBox()
             {
@@ -743,6 +868,20 @@ namespace osu.Game.Screens.Select
                     TooltipText = "Add all visible beatmaps to collection",
                     Action = () => VisibleResultsAction?.Invoke(),
                 });
+                AddInternal(searchHistoryButton = new SearchHistoryButton
+                {
+                    Anchor = Anchor.CentreRight,
+                    Origin = Anchor.CentreRight,
+                    Width = 50,
+                    Action = ShowSearchHistory,
+                });
+            }
+
+            public void ShowSearchHistory()
+            {
+                SaveHistory?.Invoke();
+                searchHistoryButton.ShowHistory(LoadHistory?.Invoke() ?? Array.Empty<SearchHistoryEntry>(), query => Current.Value = query, TogglePinnedSearch ?? (_ => { }),
+                    LoadHistory ?? (Array.Empty<SearchHistoryEntry>));
             }
 
             public void UpdateVisibleResultsActionAvailability(bool available)
@@ -758,12 +897,20 @@ namespace osu.Game.Screens.Select
 
             private partial class InnerTextBox : InnerFilterTextBox
             {
+                [Resolved]
+                private Ez2ConfigManager ezConfig { get; set; } = null!;
+
                 public IBindable<BeatmapSetInfo?> ScopedBeatmapSet { get; } = new Bindable<BeatmapSetInfo?>();
 
                 public override bool HandleLeftRightArrows => false;
 
                 public override bool OnPressed(KeyBindingPressEvent<GlobalAction> e)
                 {
+                    if (e.Action == GlobalAction.Back
+                        && ScopedBeatmapSet.Value == null
+                        && ezConfig.Get<bool>(Ez2Setting.SongSelectPreventEscapeSearchClear))
+                        return false;
+
                     if (e.Action == GlobalAction.Back && ScopedBeatmapSet.Value != null)
                         return false;
 
@@ -841,7 +988,231 @@ namespace osu.Game.Screens.Select
                     base.OnHoverLost(e);
                 }
             }
+
+            private partial class SearchHistoryButton : OsuClickableContainer, IHasPopover
+            {
+                private IReadOnlyList<SearchHistoryEntry> history = Array.Empty<SearchHistoryEntry>();
+                private Action<string>? select;
+                private Action<string> togglePin = _ => { };
+                private Func<IReadOnlyList<SearchHistoryEntry>> reload = Array.Empty<SearchHistoryEntry>;
+                private readonly SpriteIcon icon;
+
+                public override LocalisableString TooltipText => EzSongSelectStrings.SEARCH_HISTORY_TOOLTIP;
+
+                public SearchHistoryButton()
+                {
+                    RelativeSizeAxes = Axes.Y;
+                    Shear = -OsuGame.SHEAR;
+                    Child = icon = new SpriteIcon
+                    {
+                        Anchor = Anchor.Centre,
+                        Origin = Anchor.Centre,
+                        Icon = FontAwesome.Solid.Search,
+                        Size = new Vector2(16),
+                    };
+                }
+
+                protected override bool OnHover(HoverEvent e)
+                {
+                    icon.FadeColour(EzUIStyleV1.FORE, 100, Easing.Out);
+                    return base.OnHover(e);
+                }
+
+                protected override void OnHoverLost(HoverLostEvent e)
+                {
+                    icon.FadeColour(Color4.White, 100, Easing.Out);
+                    base.OnHoverLost(e);
+                }
+
+                public void ShowHistory(IReadOnlyList<SearchHistoryEntry> entries, Action<string> onSelect, Action<string> onTogglePin, Func<IReadOnlyList<SearchHistoryEntry>> reloadHistory)
+                {
+                    history = entries;
+                    select = onSelect;
+                    togglePin = onTogglePin;
+                    reload = reloadHistory;
+                    this.ShowPopover();
+                }
+
+                public osu.Framework.Graphics.UserInterface.Popover GetPopover() => new SearchHistoryPopover(
+                    history,
+                    query =>
+                    {
+                        select?.Invoke(query);
+                        this.HidePopover();
+                    },
+                    query =>
+                    {
+                        togglePin(query);
+                        history = reload();
+                    },
+                    () => history);
+            }
+
+            private partial class SearchHistoryPopover : OsuPopover
+            {
+                private const float min_width = 320;
+                private const float row_height = 36;
+
+                private IReadOnlyList<SearchHistoryEntry> history;
+                private readonly Action<string> select;
+                private readonly Action<string> togglePin;
+                private readonly Func<IReadOnlyList<SearchHistoryEntry>> reload;
+                private FillFlowContainer items = null!;
+
+                public SearchHistoryPopover(IReadOnlyList<SearchHistoryEntry> history, Action<string> select, Action<string> togglePin, Func<IReadOnlyList<SearchHistoryEntry>> reload)
+                    : base(withPadding: false)
+                {
+                    this.history = history;
+                    this.select = select;
+                    this.togglePin = togglePin;
+                    this.reload = reload;
+
+                    Width = min_width;
+                    Height = Math.Max(row_height + 16, Math.Min(history.Count, 8) * row_height + 16);
+                    Content.Padding = new MarginPadding(8);
+                    Content.AutoSizeAxes = Axes.None;
+                    Content.RelativeSizeAxes = Axes.Both;
+                }
+
+                [BackgroundDependencyLoader]
+                private void load()
+                {
+                    items = new FillFlowContainer
+                    {
+                        RelativeSizeAxes = Axes.X,
+                        AutoSizeAxes = Axes.Y,
+                        Direction = FillDirection.Vertical,
+                        Spacing = new Vector2(0, 4),
+                    };
+
+                    Child = new OsuScrollContainer
+                    {
+                        RelativeSizeAxes = Axes.Both,
+                        Child = items,
+                    };
+
+                    rebuildItems();
+                }
+
+                private void rebuildItems()
+                {
+                    items.Clear(false);
+
+                    if (history.Count == 0)
+                    {
+                        items.Add(new OsuSpriteText
+                        {
+                            Text = EzSongSelectStrings.SEARCH_HISTORY_EMPTY,
+                            Width = min_width - 16,
+                            Height = row_height,
+                        });
+                        return;
+                    }
+
+                    foreach (SearchHistoryEntry entry in history)
+                    {
+                        items.Add(new SearchHistoryItem(entry.Query, entry.IsPinned, () => select(entry.Query), () =>
+                        {
+                            togglePin(entry.Query);
+                            Schedule(() =>
+                            {
+                                history = reload();
+                                Height = Math.Max(row_height + 16, Math.Min(history.Count, 8) * row_height + 16);
+                                rebuildItems();
+                            });
+                        })
+                        {
+                            Width = min_width - 16,
+                            Height = row_height,
+                        });
+                    }
+                }
+
+                private partial class SearchHistoryItem : OsuClickableContainer
+                {
+                    private readonly Box background;
+                    private readonly OsuSpriteText text;
+
+                    public SearchHistoryItem(string query, bool isPinned, Action select, Action togglePin)
+                    {
+                        Action = select;
+
+                        AddInternal(background = new Box
+                        {
+                            RelativeSizeAxes = Axes.Both,
+                            Alpha = 0,
+                        });
+                        AddInternal(text = new OsuSpriteText
+                        {
+                            Anchor = Anchor.CentreLeft,
+                            Origin = Anchor.CentreLeft,
+                            RelativeSizeAxes = Axes.X,
+                            Padding = new MarginPadding { Left = 10, Right = row_height + 6 },
+                            Text = query,
+                        });
+                        AddInternal(new PinButton(isPinned, togglePin)
+                        {
+                            Anchor = Anchor.CentreRight,
+                            Origin = Anchor.CentreRight,
+                            X = -8,
+                            Width = row_height,
+                            RelativeSizeAxes = Axes.Y,
+                        });
+                    }
+
+                    [BackgroundDependencyLoader]
+                    private void load(OverlayColourProvider colourProvider)
+                    {
+                        text.Colour = colourProvider.Foreground1;
+                        background.Colour = colourProvider.Background5;
+                    }
+
+                    protected override bool OnHover(HoverEvent e)
+                    {
+                        background.FadeTo(0.35f, 100, Easing.OutQuint);
+                        return base.OnHover(e);
+                    }
+
+                    protected override void OnHoverLost(HoverLostEvent e)
+                    {
+                        background.FadeTo(0, 100, Easing.OutQuint);
+                        base.OnHoverLost(e);
+                    }
+
+                    private partial class PinButton : OsuClickableContainer
+                    {
+                        private readonly SpriteIcon icon;
+                        private readonly bool isPinned;
+
+                        public override LocalisableString TooltipText => isPinned
+                            ? EzSongSelectStrings.UNPIN_SEARCH_TOOLTIP
+                            : EzSongSelectStrings.PIN_SEARCH_TOOLTIP;
+
+                        public PinButton(bool isPinned, Action togglePin)
+                        {
+                            this.isPinned = isPinned;
+                            Action = togglePin;
+                            Child = icon = new SpriteIcon
+                            {
+                                Anchor = Anchor.Centre,
+                                Origin = Anchor.Centre,
+                                Size = new Vector2(14),
+                                Icon = FontAwesome.Solid.Thumbtack,
+                                Alpha = isPinned ? 1 : 0.55f,
+                            };
+                        }
+
+                        [BackgroundDependencyLoader]
+                        private void load(OsuColour colours)
+                        {
+                            icon.Colour = isPinned ? colours.Yellow : Color4.White;
+                        }
+                    }
+                }
+            }
         }
+
+        internal readonly record struct SearchHistoryEntry(string Query, bool IsPinned);
 
         private partial class SortModeDropdown : ShearedDropdown<SortMode>
         {
@@ -858,8 +1229,23 @@ namespace osu.Game.Screens.Select
                 this.rightRadarMode = rightRadarMode;
             }
 
+            private RulesetInfo? lastRuleset;
+
             public void NotifyRightRadarModeChanged()
             {
+                updateAvailableItems();
+                updateCurrentFromConfig();
+            }
+
+            public void SyncRuleset()
+            {
+                if (!ReferenceEquals(lastRuleset, ruleset.Value))
+                    RefreshAvailableItems();
+            }
+
+            public void RefreshAvailableItems()
+            {
+                lastRuleset = ruleset.Value;
                 updateAvailableItems();
                 updateCurrentFromConfig();
             }
@@ -872,11 +1258,7 @@ namespace osu.Game.Screens.Select
 
             protected override void LoadAsyncComplete()
             {
-                ruleset.BindValueChanged(_ =>
-                {
-                    updateAvailableItems();
-                    updateCurrentFromConfig();
-                }, true);
+                RefreshAvailableItems();
                 configSortMode.BindValueChanged(_ => updateCurrentFromConfig());
                 Current.BindValueChanged(currentChanged);
 
@@ -963,10 +1345,22 @@ namespace osu.Game.Screens.Select
                 this.rightRadarMode = rightRadarMode;
             }
 
+            private RulesetInfo? lastRuleset;
+
             public void NotifyRightRadarModeChanged()
             {
-                updateAvailableItems();
-                updateCurrentFromConfig();
+                Schedule(updateAvailableItemsAndCurrent);
+            }
+
+            public void SyncRuleset()
+            {
+                if (!ReferenceEquals(lastRuleset, ruleset.Value))
+                    updateAvailableItemsAndCurrent();
+            }
+
+            public void RefreshAvailableItems()
+            {
+                updateAvailableItemsAndCurrent();
             }
 
             [BackgroundDependencyLoader]
@@ -979,17 +1373,29 @@ namespace osu.Game.Screens.Select
             {
                 // Bindings set up intentionally in `LoadAsyncComplete()` rather than `LoadComplete()` as normal
                 // to avoid double-filter on entering song select with the "variant" group mode engaged.
-                ruleset.BindValueChanged(_ =>
-                {
-                    updateAvailableItems();
-                    updateCurrentFromConfig();
-                }, true);
+                updateAvailableItemsAndCurrent();
                 configGroupMode.BindValueChanged(_ => updateCurrentFromConfig());
                 Current.BindValueChanged(currentChanged);
 
                 // Ordering important - base call must run *after* the above bindings
                 // because the bindings set up `Items`, and the base call is responsible for calling `GenerateItemText()`.
                 base.LoadAsyncComplete();
+            }
+
+            private void updateAvailableItemsAndCurrent()
+            {
+                updatingAvailableItems = true;
+
+                try
+                {
+                    lastRuleset = ruleset.Value;
+                    updateAvailableItems();
+                    updateCurrentFromConfig();
+                }
+                finally
+                {
+                    updatingAvailableItems = false;
+                }
             }
 
             private void updateAvailableItems()
@@ -1025,8 +1431,11 @@ namespace osu.Game.Screens.Select
                     }
                 }
 
+                Menu.Clear();
                 Items = items.ToArray();
             }
+
+            private bool updatingAvailableItems;
 
             private bool synchronisingBindables;
 
@@ -1044,7 +1453,7 @@ namespace osu.Game.Screens.Select
 
             private void currentChanged(ValueChangedEvent<GroupModeDropdownItem> current)
             {
-                if (synchronisingBindables)
+                if (synchronisingBindables || updatingAvailableItems || current.NewValue == null)
                     return;
 
                 // Only rulesets that actually have variants expose and support the "variant" grouping mode.
@@ -1052,10 +1461,10 @@ namespace osu.Game.Screens.Select
                 // However, for better user experience, don't write the new value out to config in this scenario
                 // so that the variant grouping is re-engaged on switching to a ruleset that has variant support
                 // (this also persists across game restarts).
-                if (current.OldValue.Value == GroupMode.Variant && Items.All(i => i.Value != GroupMode.Variant))
+                if (current.OldValue?.Value == GroupMode.Variant && Items.All(i => i.Value != GroupMode.Variant))
                     return;
 
-                if (current.OldValue.Value == GroupMode.SkillAxis && Items.All(i => i.Value != GroupMode.SkillAxis))
+                if (current.OldValue?.Value == GroupMode.SkillAxis && Items.All(i => i.Value != GroupMode.SkillAxis))
                     return;
 
                 synchronisingBindables = true;

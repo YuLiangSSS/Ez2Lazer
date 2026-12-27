@@ -46,6 +46,7 @@ namespace osu.Game.Overlays
         private const float player_height = 130;
         private const float transition_length = 500;
         private const float progress_height = 10;
+        private const double minimum_progress_track_length = 10_000;
         private const float bottom_black_area_height = 55;
         private const float margin = 10;
         private const float side_button_spacing = IconButton.DEFAULT_BUTTON_SIZE + 5;
@@ -318,6 +319,7 @@ namespace osu.Game.Overlays
 
             allowTrackControl = musicController.AllowTrackControl.GetBoundCopy();
             allowTrackControl.BindValueChanged(_ => Scheduler.AddOnce(updateEnabledStates), true);
+            musicController.PreviewPlaybackSourceChanged += onPreviewPlaybackSourceChanged;
 
             loopMode.BindTo(musicController.LoopMode);
             loopMode.BindValueChanged(_ => updateLoopButton(), true);
@@ -326,6 +328,8 @@ namespace osu.Game.Overlays
             trackChanged(beatmap.Value);
             Scheduler.AddOnce(updateFavouriteButtonState);
         }
+
+        private void onPreviewPlaybackSourceChanged() => Scheduler.AddOnce(updateEnabledStates);
 
         protected override void PopIn()
         {
@@ -370,13 +374,22 @@ namespace osu.Game.Overlays
             }
 
             var track = musicController.CurrentTrack;
+            var preview = musicController.PreviewPlaybackSource;
 
             if (!progressBar.Seeking)
             {
-                if (!track.IsDummyDevice)
+                if (preview != null)
                 {
-                    progressBar.EndTime = track.Length;
-                    progressBar.CurrentTime = track.CurrentTime;
+                    double previewEndTime = Math.Max(1, preview.EndTime);
+                    progressBar.EndTime = previewEndTime;
+                    progressBar.CurrentTime = Math.Clamp(preview.CurrentTime, 0, previewEndTime);
+                    playButton.Icon = preview.IsRunning ? FontAwesome.Regular.PauseCircle : FontAwesome.Regular.PlayCircle;
+                }
+                else if (!track.IsDummyDevice)
+                {
+                    bool trackIsLongEnough = track.Length >= minimum_progress_track_length;
+                    progressBar.EndTime = trackIsLongEnough ? track.Length : 1;
+                    progressBar.CurrentTime = trackIsLongEnough ? track.CurrentTime : 0;
 
                     playButton.Icon = track.IsRunning ? FontAwesome.Regular.PauseCircle : FontAwesome.Regular.PlayCircle;
                 }
@@ -531,6 +544,7 @@ namespace osu.Game.Overlays
         {
             bool beatmapDisabled = beatmap.Disabled;
             bool trackControlDisabled = !musicController.AllowTrackControl.Value;
+            bool previewAvailable = musicController.PreviewPlaybackSource != null;
 
             if (beatmapDisabled || trackControlDisabled)
                 playlist?.Hide();
@@ -540,7 +554,7 @@ namespace osu.Game.Overlays
             playlistButton.Enabled.Value = !beatmapDisabled && !trackControlDisabled;
             favouriteButton.Enabled.Value = !beatmapDisabled && !trackControlDisabled && !beatmap.IsDefault;
             jumpButton.Enabled.Value = !beatmapDisabled && !trackControlDisabled && !beatmap.IsDefault && game != null;
-            playButton.Enabled.Value = !trackControlDisabled;
+            playButton.Enabled.Value = !trackControlDisabled || previewAvailable;
             loopButton.Enabled.Value = !trackControlDisabled;
         }
 
@@ -573,7 +587,10 @@ namespace osu.Game.Overlays
             base.Dispose(isDisposing);
 
             if (musicController.IsNotNull())
+            {
                 musicController.TrackChanged -= trackChanged;
+                musicController.PreviewPlaybackSourceChanged -= onPreviewPlaybackSourceChanged;
+            }
         }
 
         private partial class MusicIconButton : IconButton

@@ -11,7 +11,12 @@ using osu.Game.EzOsuGame.Configuration;
 using osu.Game.Graphics.Containers;
 using osu.Game.Overlays.SkinEditor;
 using osu.Game.Rulesets;
+using osu.Game.Rulesets.Scoring;
+using osu.Game.Rulesets.UI;
+using osu.Game.Screens.Play;
+using osu.Game.Screens.Play.Leaderboards;
 using osu.Game.Skinning;
+using osu.Game.Utils;
 using osuTK;
 
 namespace osu.Game.EzOsuGame.Layout
@@ -30,6 +35,10 @@ namespace osu.Game.EzOsuGame.Layout
 
         public RulesetInfo? Ruleset { get; }
 
+        public EzResultsPageType? ResultsPageType { get; }
+
+        public EzResultsPageDirection ResultsPageDirection { get; }
+
         public EzLayoutContainer(EzConfigLayoutStore store, string layoutFile, RulesetInfo? ruleset)
             : base(EzLayoutFiles.SkinLookup(layoutFile, ruleset)
                    ?? throw new ArgumentException($"Ez layout file {layoutFile} is not a skin area.", nameof(layoutFile)))
@@ -37,7 +46,22 @@ namespace osu.Game.EzOsuGame.Layout
             Store = store;
             LayoutFile = layoutFile;
             Ruleset = ruleset;
-            RelativeSizeAxes = Axes.Both;
+
+            if (layoutFile == EzLayoutFiles.RESULTS)
+            {
+                ResultsPageType = store.GetResultsPageType();
+                ResultsPageDirection = store.GetResultsPageDirection();
+
+                if (ResultsPageType == EzResultsPageType.EzV2)
+                {
+                    RelativeSizeAxes = ResultsPageDirection == EzResultsPageDirection.Horizontal ? Axes.Y : Axes.X;
+                    AutoSizeAxes = ResultsPageDirection == EzResultsPageDirection.Horizontal ? Axes.X : Axes.Y;
+                }
+                else
+                    RelativeSizeAxes = Axes.Both;
+            }
+            else
+                RelativeSizeAxes = Axes.Both;
         }
 
         /// <summary>
@@ -126,6 +150,28 @@ namespace osu.Game.EzOsuGame.Layout
             OnComponentsLoaded += _ => wrapComponents();
         }
 
+        protected override IReadOnlyDependencyContainer CreateChildDependencies(IReadOnlyDependencyContainer parent)
+        {
+            var dependencies = base.CreateChildDependencies(parent);
+
+            if (Lookup.Lookup != GlobalSkinnableContainers.Results)
+                return dependencies;
+
+            return new DependencyIsolationContainer(dependencies)
+            {
+                BlockedTypes =
+                [
+                    typeof(Player),
+                    typeof(GameplayState),
+                    typeof(ScoreProcessor),
+                    typeof(HealthProcessor),
+                    typeof(DrawableRuleset),
+                    typeof(IGameplayClock),
+                    typeof(IGameplayLeaderboardProvider),
+                ]
+            };
+        }
+
         private void wrapComponents()
         {
             if (InternalChildren.FirstOrDefault() is not Container content)
@@ -134,7 +180,8 @@ namespace osu.Game.EzOsuGame.Layout
             RemoveInternal(content, false);
             AddInternal(compensation = new Container
             {
-                RelativeSizeAxes = Axes.Both,
+                RelativeSizeAxes = content.RelativeSizeAxes,
+                AutoSizeAxes = content.AutoSizeAxes,
                 Anchor = Anchor,
                 Origin = Origin,
                 Child = content,
@@ -177,8 +224,11 @@ namespace osu.Game.EzOsuGame.Layout
             Vector2 containerSize = scaleSkinElements.Value ? Vector2.One : new Vector2(uiScale);
             Vector2 containerScale = scaleSkinElements.Value ? Vector2.One : new Vector2(1 / uiScale);
 
-            if (compensation.Size != containerSize)
-                compensation.Size = containerSize;
+            if ((compensation.AutoSizeAxes & Axes.X) == 0 && compensation.Width != containerSize.X)
+                compensation.Width = containerSize.X;
+
+            if ((compensation.AutoSizeAxes & Axes.Y) == 0 && compensation.Height != containerSize.Y)
+                compensation.Height = containerSize.Y;
 
             if (compensation.Scale != containerScale)
                 compensation.Scale = containerScale;

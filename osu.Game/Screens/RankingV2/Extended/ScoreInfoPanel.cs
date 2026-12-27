@@ -1,20 +1,22 @@
 // Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
 // See the LICENCE file in the repository root for full licence text.
 
+using System;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using osu.Framework.Allocation;
 using osu.Framework.Bindables;
-using osu.Framework.Extensions;
 using osu.Framework.Extensions.LocalisationExtensions;
 using osu.Framework.Graphics;
 using osu.Framework.Graphics.Colour;
 using osu.Framework.Graphics.Containers;
 using osu.Framework.Graphics.Shapes;
 using osu.Framework.Graphics.Sprites;
-using osu.Game.Configuration;
+using osu.Framework.Logging;
 using osu.Game.Beatmaps;
+using osu.Game.Configuration;
+using osu.Game.EzOsuGame.HUD.Results;
 using osu.Game.Graphics;
 using osu.Game.Graphics.Sprites;
 using osu.Game.Graphics.UserInterface;
@@ -22,6 +24,8 @@ using osu.Game.Localisation;
 using osu.Game.Online.Leaderboards;
 using osu.Game.Overlays;
 using osu.Game.Resources.Localisation.Web;
+using osu.Game.Rulesets;
+using osu.Game.Rulesets.Mods;
 using osu.Game.Rulesets.Scoring;
 using osu.Game.Scoring;
 using osu.Game.Scoring.Legacy;
@@ -30,6 +34,7 @@ using osu.Game.Screens.RankingV2.Argon;
 using osu.Game.Skinning;
 using osu.Game.Utils;
 using osuTK;
+using SkinEditorComponent = osu.Game.Overlays.SkinEditor.SkinEditor;
 
 namespace osu.Game.Screens.RankingV2.Extended
 {
@@ -60,6 +65,20 @@ namespace osu.Game.Screens.RankingV2.Extended
         [Resolved]
         private IBindable<IScoreInfo> score { get; set; } = null!;
 
+        [Resolved(CanBeNull = true)]
+        private EzResultsScoreDataCache? scoreDataCache { get; set; }
+
+        [Resolved(CanBeNull = true)]
+        private EzResultsEnvironmentAnalysis? environmentAnalysis { get; set; }
+
+        [Resolved(CanBeNull = true)]
+        private EzResultsV2PreviewState? previewState { get; set; }
+
+        [Resolved(CanBeNull = true)]
+        private SkinEditorComponent? skinEditor { get; set; }
+
+        private EzResultsDisplayScoreBinder? displayScoreBinder;
+
         [Resolved]
         private SkinManager skins { get; set; } = null!;
 
@@ -67,7 +86,7 @@ namespace osu.Game.Screens.RankingV2.Extended
         private OsuColour colours { get; set; } = null!;
 
         [BackgroundDependencyLoader]
-        private void load(OverlayColourProvider colourProvider, OsuConfigManager configManager)
+        private void load(IResultsScreenV2? results, OverlayColourProvider colourProvider, OsuConfigManager configManager)
         {
             RelativeSizeAxes = Axes.X;
             AutoSizeAxes = Axes.Y;
@@ -276,6 +295,11 @@ namespace osu.Game.Screens.RankingV2.Extended
                 },
             ];
 
+            // TODO: This is a shortcut that will stop working if (when) the screen supports switching between scores.
+            // At that point this will need to become a more dynamic check.
+            if (results != null)
+                ShowGlobalStatistics.Value = results.IsLocalPlay;
+
             configManager.BindWith(OsuSetting.ScoreDisplayMode, scoringMode);
         }
 
@@ -283,19 +307,38 @@ namespace osu.Game.Screens.RankingV2.Extended
         {
             base.LoadComplete();
 
+            displayScoreBinder = new EzResultsDisplayScoreBinder(environmentAnalysis, previewState, () => Schedule(updateScore));
+
             scoringMode.BindValueChanged(_ => updateTotalScore());
             score.BindValueChanged(_ => updateScore(), true);
             ShowGlobalStatistics.BindValueChanged(val => globalStatistics.Alpha = val.NewValue ? 1 : 0, true);
         }
 
+        protected override void Dispose(bool isDisposing)
+        {
+            if (isDisposing)
+            {
+                displayScoreBinder?.Dispose();
+                loadCancellation?.Cancel();
+                loadCancellation?.Dispose();
+            }
+
+            base.Dispose(isDisposing);
+        }
+
+        private IScoreInfo displayedScore()
+            => EzResultsDisplayScore.Resolve(score.Value, environmentAnalysis, previewState, skinEditor);
+
         private void updateScore()
         {
-            rankSprite.Texture = skins.DefaultClassicSkin.GetTexture(DrawableRank.GetLegacyRankTextureName(score.Value.Rank));
+            var current = displayedScore();
+
+            rankSprite.Texture = skins.DefaultClassicSkin.GetTexture(DrawableRank.GetLegacyRankTextureName(current.Rank));
             updateTotalScore();
 
-            var rulesetInstance = score.Value.Ruleset.CreateInstance();
-            var scoreMultiplierCalculator = rulesetInstance.CreateScoreMultiplierCalculator(new ScoreMultiplierContext(score.Value.Beatmap!.Difficulty));
-            var mods = score.Value.Mods.Select(m => m.ToMod(rulesetInstance)).ToArray();
+            var rulesetInstance = current.Ruleset.CreateInstance();
+            var scoreMultiplierCalculator = rulesetInstance.CreateScoreMultiplierCalculator(new ScoreMultiplierContext(current.Beatmap!.Difficulty));
+            var mods = current.Mods.ToMods(rulesetInstance);
 
             modsFlow.Alpha = modMultiplierFlow.Alpha = mods.Length > 0 ? 1 : 0;
 
@@ -312,7 +355,7 @@ namespace osu.Game.Screens.RankingV2.Extended
             basicHitStatisticsFlow.Clear();
             nonBasicHitStatisticsFlow.Clear();
 
-            var statistics = score.Value.GetStatisticsForDisplay();
+            var statistics = current.GetStatisticsForDisplay();
 
             foreach (var statistic in statistics.Reverse())
             {
@@ -331,59 +374,134 @@ namespace osu.Game.Screens.RankingV2.Extended
 
             loadCancellation?.Cancel();
             loadCancellation = new CancellationTokenSource();
-            Task.Run(() => beatmap.Value.GetPlayableBeatmap(score.Value.Ruleset, mods), loadCancellation.Token).ContinueWith(task => Schedule(() =>
-            {
-                var playableBeatmap = task.GetResultSafely();
-                var rulesetContent = rulesetInstance.CreateStatisticsForResults(score.Value, playableBeatmap);
+            var cancellationToken = loadCancellation.Token;
+            var currentCache = scoreDataCache;
+            bool allowBackfill = !EzResultsDisplayScore.IsHypotheticalDisplay(score.Value, current);
 
-                int loadsCompleted = 0;
-
-                var leftStatistics = rulesetContent.LeftColumn.Invoke().ToArray();
-                var rightStatistics = rulesetContent.RightColumn.Invoke().ToArray();
-
-                if (leftStatistics.Length > 0)
-                {
-                    LoadComponentsAsync(leftStatistics, loaded =>
-                    {
-                        leftStatisticsColumn.RemoveAll(r => r is not GlobalStatisticsUpdatePanel, true);
-                        leftStatisticsColumn.AddRange(loaded);
-                        completeLoad();
-                    });
-                }
-                else
-                {
-                    leftStatisticsColumn.RemoveAll(r => r is not GlobalStatisticsUpdatePanel, true);
-                    completeLoad();
-                }
-
-                if (rightStatistics.Length > 0)
-                {
-                    LoadComponentsAsync(rightStatistics, loaded =>
-                    {
-                        rightStatisticsColumn.Clear();
-                        rightStatisticsColumn.AddRange(loaded);
-                        completeLoad();
-                    });
-                }
-                else
-                {
-                    rightStatisticsColumn.Clear();
-                    completeLoad();
-                }
-
-                void completeLoad()
-                {
-                    // ReSharper disable once AccessToModifiedClosure
-                    if (Interlocked.Increment(ref loadsCompleted) == 2)
-                        loadingLayer.Hide();
-                }
-            }), TaskContinuationOptions.OnlyOnRanToCompletion);
+            _ = loadStatisticsAsync(rulesetInstance, current, mods, currentCache, allowBackfill, cancellationToken);
 
             ScheduleAfterChildren(() =>
             {
                 unifyWidths(basicHitStatisticsFlow);
                 unifyWidths(nonBasicHitStatisticsFlow);
             });
+        }
+
+        private async Task loadStatisticsAsync(Ruleset rulesetInstance, IScoreInfo currentScore, Mod[] mods, EzResultsScoreDataCache? currentCache, bool allowBackfill, CancellationToken cancellationToken)
+        {
+            IBeatmap playableBeatmap;
+
+            try
+            {
+                playableBeatmap = await Task.Run(() => beatmap.Value.GetPlayableBeatmap(currentScore.Ruleset, mods), cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                scheduleStatisticsFallback(rulesetInstance, currentScore, null, cancellationToken);
+                return;
+            }
+            catch (Exception ex)
+            {
+                Logger.Error(ex, "Failed to load playable beatmap for ScoreInfoPanel.");
+                scheduleStatisticsFallback(rulesetInstance, currentScore, null, cancellationToken);
+                return;
+            }
+
+            if (allowBackfill && currentCache != null && currentScore is ScoreInfo scoreInfo && EzResultsScoreDataCache.NeedsBackfill(scoreInfo))
+            {
+                try
+                {
+                    var snapshot = await currentCache.EnsureAsync(scoreInfo, cancellationToken).ConfigureAwait(false);
+
+                    Schedule(() =>
+                    {
+                        if (cancellationToken.IsCancellationRequested)
+                            return;
+
+                        int hitEventsBefore = scoreInfo.HitEvents.Count;
+                        int healthBefore = scoreInfo.HealthGraph.Count;
+                        EzResultsScoreDataCache.ApplyToScore(scoreInfo, snapshot);
+
+                        if (scoreInfo.HitEvents.Count != hitEventsBefore || scoreInfo.HealthGraph.Count != healthBefore)
+                            currentCache.NotifyBackfilled();
+                        presentStatistics(rulesetInstance, displayedScore(), playableBeatmap);
+                    });
+                }
+                catch (OperationCanceledException)
+                {
+                    scheduleStatisticsFallback(rulesetInstance, currentScore, playableBeatmap, cancellationToken);
+                }
+                catch (Exception ex)
+                {
+                    Logger.Error(ex, "Failed to backfill results score data for ScoreInfoPanel.");
+                    scheduleStatisticsFallback(rulesetInstance, currentScore, playableBeatmap, cancellationToken);
+                }
+
+                return;
+            }
+
+            scheduleStatisticsFallback(rulesetInstance, currentScore, playableBeatmap, cancellationToken);
+        }
+
+        private void scheduleStatisticsFallback(Ruleset rulesetInstance, IScoreInfo currentScore, IBeatmap? playableBeatmap, CancellationToken cancellationToken)
+        {
+            Schedule(() =>
+            {
+                if (cancellationToken.IsCancellationRequested)
+                    return;
+
+                if (playableBeatmap != null)
+                    presentStatistics(rulesetInstance, currentScore, playableBeatmap);
+                else
+                    loadingLayer.Hide();
+            });
+        }
+
+        private void presentStatistics(Ruleset rulesetInstance, IScoreInfo currentScore, IBeatmap playableBeatmap)
+        {
+            var rulesetContent = rulesetInstance.CreateStatisticsForResults(currentScore, playableBeatmap);
+
+            int loadsCompleted = 0;
+
+            var leftStatistics = rulesetContent.LeftColumn.Invoke().ToArray();
+            var rightStatistics = rulesetContent.RightColumn.Invoke().ToArray();
+
+            if (leftStatistics.Length > 0)
+            {
+                LoadComponentsAsync(leftStatistics, loaded =>
+                {
+                    leftStatisticsColumn.RemoveAll(r => r is not GlobalStatisticsUpdatePanel, true);
+                    leftStatisticsColumn.AddRange(loaded);
+                    completeLoad();
+                });
+            }
+            else
+            {
+                leftStatisticsColumn.RemoveAll(r => r is not GlobalStatisticsUpdatePanel, true);
+                completeLoad();
+            }
+
+            if (rightStatistics.Length > 0)
+            {
+                LoadComponentsAsync(rightStatistics, loaded =>
+                {
+                    rightStatisticsColumn.Clear();
+                    rightStatisticsColumn.AddRange(loaded);
+                    completeLoad();
+                });
+            }
+            else
+            {
+                rightStatisticsColumn.Clear();
+                completeLoad();
+            }
+
+            void completeLoad()
+            {
+                // ReSharper disable once AccessToModifiedClosure
+                if (Interlocked.Increment(ref loadsCompleted) == 2)
+                    loadingLayer.Hide();
+            }
         }
 
         private void unifyWidths(FillFlowContainer<StatisticValue> flow)
@@ -402,7 +520,7 @@ namespace osu.Game.Screens.RankingV2.Extended
 
         private void updateTotalScore()
         {
-            totalScoreText.Text = score.Value.GetDisplayScore(scoringMode.Value).ToLocalisableString(@"N0");
+            totalScoreText.Text = displayedScore().GetDisplayScore(scoringMode.Value).ToLocalisableString(@"N0");
         }
     }
 }

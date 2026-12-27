@@ -356,6 +356,8 @@ namespace osu.Game.Graphics.Carousel
         private Task<IEnumerable<CarouselItem>> filterTask = Task.FromResult(Enumerable.Empty<CarouselItem>());
         private CancellationTokenSource cancellationSource = new CancellationTokenSource();
 
+        internal void CancelPendingFilter() => cancellationSource.Cancel();
+
         /// <summary>
         /// For background re-filters, ensure we wait for the previous filter operation to complete before starting another.
         /// This avoids the carousel never updating its display in high churn scenarios.
@@ -405,25 +407,11 @@ namespace osu.Game.Graphics.Carousel
 
             Schedule(() =>
             {
+                if (cts.Token.IsCancellationRequested)
+                    return;
+
                 log("Items ready for display");
-                carouselItems = items;
-                displayedRange = null;
-
-                if (!filterReusesPanels.IsValid)
-                {
-                    foreach (var panel in Scroll.Panels)
-                        expirePanel(panel);
-
-                    filterReusesPanels.Validate();
-                }
-
-                HandleFilterCompleted();
-
-                refreshAfterSelection();
-                if (!Scroll.UserScrolling)
-                    ScrollToSelection(immediate: true);
-
-                NewItemsPresented?.Invoke(carouselItems);
+                ApplyFilterResult(items);
             });
 
             return items;
@@ -962,6 +950,10 @@ namespace osu.Game.Graphics.Carousel
         /// </summary>
         private float visibleHalfHeight;
 
+        // 第一次筛选之后紧接着的布局失效仍会请求滚动。这几次保持立刻到位，
+        // 视口面板才能在画面还按着字形等待时建完。
+        private int initialImmediateScrollUpdates;
+
         /// <summary>
         /// Whether existing panels can be re-used in the next filter.
         /// </summary>
@@ -974,9 +966,12 @@ namespace osu.Game.Graphics.Carousel
             if (carouselItems == null)
                 return;
 
-            visibleBottomBound = (float)(Scroll.Current + DrawHeight + BleedBottom);
-            visibleUpperBound = (float)(Scroll.Current - BleedTop);
-            visibleHalfHeight = (DrawHeight + BleedBottom + BleedTop) / 2;
+            updateVisibleBounds();
+
+            // 进场后这几帧自己倒数。只在选中项失效时才减的话，计数会留着，之后用户切歌也会被立刻滚过去。
+            bool immediateEntryScroll = initialImmediateScrollUpdates > 0;
+            if (immediateEntryScroll)
+                initialImmediateScrollUpdates--;
 
             if (!selectionValid.IsValid)
             {
@@ -984,7 +979,7 @@ namespace osu.Game.Graphics.Carousel
 
                 // 选中项变了就滚过去。只有高度变化时留下用户自己滚到的位置。
                 if (centreOnSelection || !Scroll.UserScrolling)
-                    ScrollToSelection();
+                    ScrollToSelection(immediate: immediateEntryScroll);
 
                 centreOnSelection = false;
                 selectionValid.Validate();
@@ -1028,14 +1023,100 @@ namespace osu.Game.Graphics.Carousel
         protected override void UpdateAfterChildren()
         {
             base.UpdateAfterChildren();
+            ApplyPendingScroll();
+        }
 
-            if (scrollToSelection != PendingScrollOperation.None)
+        protected void PrepareVisibleBounds() => updateVisibleBounds();
+
+        protected void PrepareManualFilter(bool clearExistingPanels)
+        {
+            FilterCount++;
+
+            if (clearExistingPanels)
+                filterReusesPanels.Invalidate();
+
+            filterAfterItemsChanged.Validate();
+        }
+
+        protected void ApplyFilterResult(List<CarouselItem> items)
+        {
+            carouselItems = items;
+            displayedRange = null;
+
+            if (!filterReusesPanels.IsValid)
             {
-                if (GetScrollTarget() is double scrollTarget)
-                    Scroll.ScrollTo(scrollTarget - visibleHalfHeight + BleedTop, animated: scrollToSelection == PendingScrollOperation.Standard);
+                foreach (var panel in Scroll.Panels)
+                    expirePanel(panel);
 
-                scrollToSelection = PendingScrollOperation.None;
+                filterReusesPanels.Validate();
             }
+
+            HandleFilterCompleted();
+
+            refreshAfterSelection();
+
+            if (!Scroll.UserScrolling)
+                ScrollToSelection(immediate: true);
+
+            NewItemsPresented?.Invoke(carouselItems);
+        }
+
+        protected void ApplyPendingScroll()
+        {
+            if (scrollToSelection == PendingScrollOperation.None)
+                return;
+
+            if (GetScrollTarget() is double scrollTarget)
+                Scroll.ScrollTo(scrollTarget - visibleHalfHeight + BleedTop, animated: scrollToSelection == PendingScrollOperation.Standard);
+
+            scrollToSelection = PendingScrollOperation.None;
+        }
+
+        protected void MaterialiseDisplayedPanels()
+        {
+            updateVisibleBounds();
+
+            var range = getDisplayRange();
+
+            if (range == displayedRange)
+                return;
+
+            displayedRange = range;
+            updateDisplayedRange(range);
+        }
+
+        protected void RematerialiseAfterFilterSideEffects()
+        {
+            if (!selectionValid.IsValid)
+            {
+                refreshAfterSelection();
+
+                if (!Scroll.UserScrolling)
+                    ScrollToSelection(immediate: true);
+            }
+
+            ApplyPendingScroll();
+            MaterialiseDisplayedPanels();
+
+            // The scroll above is already at the selection. Leaving this invalid makes the next update
+            // start a second, animated scroll and swap the visible panels after the enter update.
+            selectionValid.Validate();
+            centreOnSelection = false;
+            initialImmediateScrollUpdates = 4;
+
+            // Sprite texts have to update in this same subtree pass. The screen decides whether to draw
+            // immediately after UpdateAfterChildren, and only glyphs requested before that are waited on.
+            foreach (var panel in Scroll.Panels.ToArray())
+                panel.UpdateSubTree();
+        }
+
+        private void updateVisibleBounds()
+        {
+            float height = DrawHeight;
+
+            visibleBottomBound = (float)(Scroll.Current + height + BleedBottom);
+            visibleUpperBound = (float)(Scroll.Current - BleedTop);
+            visibleHalfHeight = (height + BleedBottom + BleedTop) / 2;
         }
 
         /// <summary>

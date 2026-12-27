@@ -40,6 +40,7 @@ using osu.Game.Rulesets.Osu.Replays;
 using osu.Game.Rulesets.Osu.Scoring;
 using osu.Game.Rulesets.Osu.Skinning.Argon;
 using osu.Game.Rulesets.Osu.Skinning.Default;
+using osu.Game.Rulesets.Osu.Skinning.EzStylePro;
 using osu.Game.Rulesets.Osu.Skinning.Legacy;
 using osu.Game.Rulesets.Osu.Statistics;
 using osu.Game.Rulesets.Osu.UI;
@@ -308,6 +309,9 @@ namespace osu.Game.Rulesets.Osu
         {
             switch (skin)
             {
+                case EzStyleProSkin:
+                    return new OsuEzStyleProSkinTransformer(skin);
+
                 case LegacySkin:
                     return new OsuLegacySkinTransformer(skin);
 
@@ -420,14 +424,18 @@ namespace osu.Game.Rulesets.Osu
                 if (score is IScoreWithReplayData scoreWithReplayData)
                     yield return new TimingStatisticsPanel(scoreWithReplayData);
 
-                yield return new PerformanceBreakdownChartV2(score);
+                yield return new PerformanceBreakdownChartV2();
             }
 
             IEnumerable<Drawable> rightColumn()
             {
                 if (score is not IScoreWithReplayData scoreWithReplayData || scoreWithReplayData.HitEvents.Count == 0)
                 {
-                    yield return new MessagePlaceholder(ResultsScreenStrings.NoReplayDataPlaceholder);
+                    yield return new MessagePlaceholder(ResultsScreenStrings.NoReplayDataPlaceholder)
+                    {
+                        AutoSizeAxes = Axes.None,
+                        Height = 300,
+                    };
 
                     yield break;
                 }

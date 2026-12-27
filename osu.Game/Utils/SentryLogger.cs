@@ -82,7 +82,7 @@ namespace osu.Game.Utils
                 options.IsEnvironmentUser = false;
                 options.IsGlobalModeEnabled = true;
                 options.CacheDirectoryPath = storage?.GetFullPath(string.Empty);
-                // The reported release needs to match version as reported to Sentry in .github/workflows/sentry-release.yml
+                // Keep the runtime release aligned with the ReleaseVersion used by the auto-release workflow.
                 options.Release = $"osu@{game.Version.Split('-').First()}";
             });
 
@@ -265,6 +265,9 @@ namespace osu.Game.Utils
             if (IsLocalUserConnectivityException(exception))
                 return false;
 
+            if (IsExpectedEnvironmentalException(exception))
+                return false;
+
             switch (exception)
             {
                 case IOException ioe:
@@ -307,7 +310,17 @@ namespace osu.Game.Utils
 
                 case WebException we:
                     // more statuses may need to be blocked as we come across them.
-                    return we.Status == WebExceptionStatus.Timeout;
+                    if (we.Status == WebExceptionStatus.Timeout)
+                        return true;
+
+                    // Optional services can reject release checks without a response body. These are expected
+                    // client-side failures and should not become unobserved Sentry errors.
+                    if (string.Equals(we.Message, "Unauthorized", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(we.Message, "Forbidden", StringComparison.OrdinalIgnoreCase))
+                        return true;
+
+                    return we.Response is HttpWebResponse response
+                           && response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden;
 
                 case HttpRequestException:
                 case WebSocketException:
@@ -316,6 +329,49 @@ namespace osu.Game.Utils
             }
 
             return false;
+        }
+
+        private const int hresult_out_of_memory = unchecked((int)0x8007000E); // E_OUTOFMEMORY
+
+        /// <summary>
+        /// Whether <paramref name="exception"/> is caused by the user's environment or an external service
+        /// (server-side HTTP errors, GPU/memory exhaustion, a data-migration stall, or a Realm file held by another process)
+        /// rather than by an Ez2Lazer bug, and should therefore not be reported to Sentry.
+        /// </summary>
+        internal static bool IsExpectedEnvironmentalException(Exception exception)
+        {
+            // Task failures are logged as the wrapping AggregateException.
+            if (exception is AggregateException aggregate)
+            {
+                var innerExceptions = aggregate.Flatten().InnerExceptions;
+                return innerExceptions.Count > 0 && innerExceptions.All(IsExpectedEnvironmentalException);
+            }
+
+            switch (exception)
+            {
+                case TimeoutException te:
+                    // OsuGameBase.MigrateUserData gives up if the update thread does not block Realm operations within 30 seconds,
+                    // which happens when the machine is too busy rather than because of a code fault. MigrationRunScreen logs it wrapped in an AggregateException.
+                    return te.Message == "Attempting to block for migration took too long.";
+
+                case Realms.Exceptions.RealmException re:
+                    // Win32 error 1224 (ERROR_USER_MAPPED_FILE): another process, such as antivirus or a backup tool, has the Realm file mapped.
+                    return re.Message.Contains("SetFileInformationByHandle() failed", StringComparison.Ordinal)
+                           && re.Message.Contains("(1224)", StringComparison.Ordinal);
+
+                case WebException we:
+                    // HTTP 502/500 responses come from the server, not from the client.
+                    if (string.Equals(we.Message, nameof(HttpStatusCode.BadGateway), StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(we.Message, nameof(HttpStatusCode.InternalServerError), StringComparison.OrdinalIgnoreCase))
+                        return true;
+
+                    return we.Response is HttpWebResponse response
+                           && response.StatusCode is HttpStatusCode.BadGateway or HttpStatusCode.InternalServerError;
+            }
+
+            // SharpGen is a transitive dependency, so match by type name instead of referencing it.
+            return exception.GetType().FullName == "SharpGen.Runtime.SharpGenException"
+                   && exception.HResult == hresult_out_of_memory;
         }
 
         #region Disposal

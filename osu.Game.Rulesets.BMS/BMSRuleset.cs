@@ -39,12 +39,14 @@ using osu.Game.Rulesets.Scoring;
 using osu.Game.Rulesets.Scoring.Legacy;
 using osu.Game.Rulesets.UI;
 using osu.Game.Scoring;
+using osu.Game.Rulesets.BMS.UI.SongSelect;
+using osu.Game.Screens.Select;
 using osu.Game.Screens.Ranking.Statistics;
 using osu.Game.Skinning;
 
 namespace osu.Game.Rulesets.BMS
 {
-    public class BMSRuleset : Ruleset
+    public class BMSRuleset : Ruleset, IRulesetSoloSongSelectFactory
     {
         static BMSRuleset()
         {
@@ -57,6 +59,8 @@ namespace osu.Game.Rulesets.BMS
 
         public override string PlayingVerb => "Playing BMS";
 
+        public SoloSongSelect CreateSoloSongSelect() => new BmsSoloSongSelect();
+
         public override DrawableRuleset CreateDrawableRulesetWith(IBeatmap beatmap, IReadOnlyList<Mod>? mods = null)
         {
             BmsRuntimeAudioContext.PreferNativeAutoplayReplay = false;
@@ -64,17 +68,33 @@ namespace osu.Game.Rulesets.BMS
             ManiaBeatmap maniaBeatmap = beatmap as ManiaBeatmap ?? ManiaConvertedWorkingBeatmap.ConvertToManiaBeatmap(beatmap);
             var maniaDrawableRuleset = new ManiaRuleset().CreateDrawableRulesetWith(maniaBeatmap, mods);
 
-            attachBmsRuntimeComponents(maniaDrawableRuleset, beatmap);
+            attachBmsRuntimeComponents(maniaDrawableRuleset);
 
             return maniaDrawableRuleset;
         }
 
-        private static void attachBmsRuntimeComponents(DrawableRuleset drawableRuleset, IBeatmap beatmap)
+        private static void attachBmsRuntimeComponents(DrawableRuleset drawableRuleset)
         {
             drawableRuleset.Overlays.Add(new BmsRuntimeAudioRegistrar());
+
+            // The standard osu! Player route does not construct BmsPlayer, so nothing would dispatch the
+            // chart's non-note BGM. The driver no-ops on the BMS song-select route (BmsPlayer owns it).
+            drawableRuleset.Overlays.Add(new BmsBackgroundSoundDriver());
         }
 
         public override ScoreProcessor CreateScoreProcessor() => new BMSScoreProcessor();
+
+        public override ScoreRankScheme CreateScoreRankScheme(int judgeMode) => new ScoreRankScheme(new[]
+        {
+            new ScoreRankGrade("AAA", 8d / 9),
+            new ScoreRankGrade("AA", 7d / 9),
+            new ScoreRankGrade("A", 6d / 9),
+            new ScoreRankGrade("B", 5d / 9),
+            new ScoreRankGrade("C", 4d / 9),
+            new ScoreRankGrade("D", 3d / 9),
+            new ScoreRankGrade("E", 2d / 9),
+            new ScoreRankGrade("F", 0),
+        });
 
         public override HealthProcessor CreateHealthProcessor(double drainStartTime) => new BMSNoFailHealthProcessor(drainStartTime);
 
@@ -92,7 +112,8 @@ namespace osu.Game.Rulesets.BMS
             if (beatmap.BeatmapInfo.BeatmapSet != null && !beatmap.BeatmapInfo.BeatmapSet.IsExternallyHosted)
                 return ReferenceEquals(inner, skin) ? null : inner;
 
-            return new BMSExternalSampleSkin(inner);
+            bool hasSelectedExternalSource = BmsBeatmapAudioResolver.HasSelectedContentSource(beatmap.BeatmapInfo);
+            return new BMSExternalSampleSkin(inner, null, hasSelectedExternalSource);
         }
 
         private ISkin? createInnerSkinTransformer(ISkin skin, IBeatmap beatmap)
@@ -464,6 +485,8 @@ namespace osu.Game.Rulesets.BMS
         }
 
         protected override IBeatmap GetBeatmap() => maniaBeatmap;
+
+        protected override bool CanCachePlayableBeatmap => false;
 
         public override IBeatmap GetPlayableBeatmap(IRulesetInfo ruleset, IReadOnlyList<Mod> mods, CancellationToken token) => maniaBeatmap;
 

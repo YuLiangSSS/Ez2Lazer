@@ -231,6 +231,8 @@ namespace osu.Game.Screens.Play
         public PlayerLoader(Func<Player> createPlayer)
         {
             this.createPlayer = createPlayer;
+
+            FooterContent.Value = ScreenFooterContent.Argon(allowBackButton: AllowUserExit);
         }
 
         [BackgroundDependencyLoader]
@@ -281,10 +283,6 @@ namespace osu.Game.Screens.Play
                     Origin = Anchor.TopRight,
                     RelativeSizeAxes = Axes.Y,
                     Width = SettingsToolboxGroup.CONTAINER_WIDTH + padding * 2,
-                    Padding = new MarginPadding
-                    {
-                        Bottom = ScreenFooter.HEIGHT
-                    },
                     RowDimensions =
                     [
                         new Dimension(),
@@ -431,8 +429,15 @@ namespace osu.Game.Screens.Play
             showBatteryWarningIfNeeded();
 
             // After the first frame so this screen is visible before cache invalidation.
-            Schedule(refetchWorkingBeatmap);
+            if (ShouldRefetchWorkingBeatmap)
+                Schedule(refetchWorkingBeatmap);
         }
+
+        /// <summary>
+        /// Whether this loader should refetch the active working beatmap after entering.
+        /// Isolated replay/spectator loaders override this to preserve their caller-supplied working beatmap.
+        /// </summary>
+        protected virtual bool ShouldRefetchWorkingBeatmap => true;
 
         private void refetchWorkingBeatmap()
         {

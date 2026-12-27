@@ -17,7 +17,9 @@ using osu.Game.Configuration;
 using osu.Game.Database;
 using osu.Game.EzOsuGame.Edit.Components;
 using osu.Game.EzOsuGame.Edit.Screens;
+using osu.Game.EzOsuGame.HUD.Results;
 using osu.Game.EzOsuGame.Layout;
+using osu.Game.EzOsuGame.Screens.Ranking;
 using osu.Game.EzOsuGame.Screens.Visualizer;
 using osu.Game.Graphics.Containers;
 using osu.Game.Input.Bindings;
@@ -47,6 +49,7 @@ namespace osu.Game.EzOsuGame.Edit
         private readonly ScalingContainer scalingContainer;
 
         private OsuScreen? sessionTarget;
+        private bool sessionActive;
         private EzSkinEditorSceneCoordinator? sceneCoordinator;
 
         // 当前已订阅 ReservedWidth 的工作区；关层时要解绑。
@@ -148,6 +151,7 @@ namespace osu.Game.EzOsuGame.Edit
 
         protected override void PopIn()
         {
+            sessionActive = true;
             EzSkinEditorHostScope.Enter(EzSkinEditorHostScope.Host.Ez);
             sessionTarget = game.ScreenStack.CurrentScreen as OsuScreen;
             overrideSkinEditorRelevantSettings();
@@ -205,9 +209,17 @@ namespace osu.Game.EzOsuGame.Edit
 
         protected override void PopOut()
         {
+            if (!sessionActive)
+            {
+                this.FadeOut(200, Easing.OutQuint);
+                return;
+            }
+
+            sessionActive = false;
             restoreSkinEditorRelevantSettings();
             sceneCoordinator?.Close();
             sceneCoordinator = null;
+            scalingContainer.SetCustomRect(null);
 
             if (reservedWidthBound != null)
             {
@@ -282,7 +294,8 @@ namespace osu.Game.EzOsuGame.Edit
 
         private void initializeSceneCoordinator(EzSkinEditorScreen workspace)
         {
-            sceneCoordinator = new EzSkinEditorSceneCoordinator(scalingContainer, workspace, layoutLayer, updateScreenSizing, canPresentScene, () => game.ScreenStack.CurrentScreen, enterSongSelect, enterGameplay, enterFullMapPreview, enterBeatmapCompose, enterResults, enterMusicPlayer);
+            sceneCoordinator = new EzSkinEditorSceneCoordinator(scalingContainer, workspace, layoutLayer, updateScreenSizing, canPresentScene, () => game.ScreenStack.CurrentScreen, enterSongSelect,
+                enterGameplay, enterFullMapPreview, enterBeatmapCompose, enterResults, enterMusicPlayer);
             workspace.SceneApplied = scene => sceneCoordinator?.Present(scene, game.ScreenStack.CurrentScreen as OsuScreen);
             workspace.CanPresentScene = canPresentScene;
 
@@ -345,13 +358,15 @@ namespace osu.Game.EzOsuGame.Edit
         {
             performer?.PerformFromScreen(screen =>
             {
-                if (screen is ResultsScreen || State.Value != Visibility.Visible)
+                if (screen is ResultsScreen or EzSoloResultsScreenV2 || State.Value != Visibility.Visible)
                     return;
 
-                screen.Push(new SoloResultsScreen(createEditorPreviewScore())
-                {
-                    AllowRetry = false,
-                });
+                screen.Push(EzResultsScreenFactory.Create(
+                    createEditorPreviewScore(),
+                    useUpstreamResultsV2: false,
+                    pageType: layoutLayer?.Store.GetResultsPageType() ?? EzResultsPageType.EzV2,
+                    isLocalPlay: true,
+                    isLayoutEditorPreview: true));
             }, new[] { typeof(MainMenu) });
         }
 
@@ -366,16 +381,93 @@ namespace osu.Game.EzOsuGame.Edit
             }, new[] { typeof(MainMenu) });
         }
 
-        private ScoreInfo createEditorPreviewScore() => new ScoreInfo(beatmap.Value.BeatmapInfo, ruleset.Value)
+        private ScoreInfo createEditorPreviewScore()
         {
-            User = api.LocalUser.Value,
-            TotalScore = 1_000_000,
-            Accuracy = 1,
-            MaxCombo = 1000,
-            Rank = ScoreRank.X,
-            Date = DateTimeOffset.Now,
-            Position = 1,
-        };
+            WorkingBeatmap workingBeatmap = resolveEditorPreviewBeatmap();
+            RulesetInfo previewRuleset = Workspace?.PreviewState.Ruleset.Value ?? ruleset.Value;
+            var selectedMods = filterModsForRuleset(previewRuleset, mods.Value);
+            return EzResultsEditorPreviewScore.Create(workingBeatmap, previewRuleset, selectedMods, api.LocalUser.Value);
+        }
+
+        private WorkingBeatmap resolveEditorPreviewBeatmap()
+        {
+            WorkingBeatmap workingBeatmap = resolveWorkingBeatmap(Workspace?.PreviewState.PreviewBeatmap.Value)
+                                            ?? resolveWorkingBeatmap(beatmap.Value)
+                                            ?? resolveDefaultWorkingBeatmap();
+
+            if (workingBeatmap.Beatmap.HitObjects.Count > 0)
+                return workingBeatmap;
+
+            if (!isDummyBeatmap(workingBeatmap))
+            {
+                WorkingBeatmap reloaded = beatmaps.GetWorkingBeatmap(workingBeatmap.BeatmapInfo, true);
+
+                if (reloaded.Beatmap.HitObjects.Count > 0)
+                    return reloaded;
+            }
+
+            WorkingBeatmap? fallback = resolveWorkingBeatmap(beatmap.Value);
+
+            if (fallback != null && fallback.Beatmap.HitObjects.Count > 0)
+                return fallback;
+
+            fallback = resolveWorkingBeatmap(Workspace?.PreviewState.PreviewBeatmap.Value);
+
+            if (fallback != null && fallback.Beatmap.HitObjects.Count > 0)
+                return fallback;
+
+            return workingBeatmap;
+        }
+
+        private WorkingBeatmap? resolveWorkingBeatmap(IWorkingBeatmap? candidate)
+        {
+            if (candidate == null)
+                return null;
+
+            if (candidate is WorkingBeatmap workingBeatmap)
+                return workingBeatmap;
+
+            if (candidate.BeatmapInfo is BeatmapInfo concreteInfo)
+                return beatmaps.GetWorkingBeatmap(concreteInfo);
+
+            return null;
+        }
+
+        private WorkingBeatmap resolveDefaultWorkingBeatmap()
+        {
+            if (beatmaps.DefaultBeatmap is WorkingBeatmap defaultBeatmap)
+                return defaultBeatmap;
+
+            if (beatmaps.DefaultBeatmap.BeatmapInfo is BeatmapInfo concreteInfo)
+                return beatmaps.GetWorkingBeatmap(concreteInfo);
+
+            if (beatmap.Value.BeatmapInfo is BeatmapInfo globalInfo)
+                return beatmaps.GetWorkingBeatmap(globalInfo);
+
+            throw new InvalidOperationException("No concrete preview beatmap available.");
+        }
+
+        private bool isDummyBeatmap(WorkingBeatmap workingBeatmap)
+            => beatmaps.DefaultBeatmap.BeatmapInfo is BeatmapInfo defaultInfo
+               && workingBeatmap.BeatmapInfo.Equals(defaultInfo);
+
+        private static Mod[] filterModsForRuleset(RulesetInfo previewRuleset, IReadOnlyList<Mod> sourceMods)
+        {
+            var rulesetInstance = previewRuleset.CreateInstance();
+            var converted = sourceMods.Select(mod =>
+                                      {
+                                          var convertedMod = rulesetInstance.CreateModFromAcronym(mod.Acronym);
+                                          convertedMod?.CopyCommonSettingsFrom(mod);
+                                          return convertedMod;
+                                      })
+                                      .OfType<Mod>()
+                                      .ToList();
+
+            if (!ModUtils.CheckValidForGameplay(converted, out var invalid))
+                converted.RemoveAll(invalid.Contains);
+
+            return converted.ToArray();
+        }
 
         private void enterBeatmapCompose()
         {

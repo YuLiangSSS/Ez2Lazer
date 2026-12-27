@@ -141,7 +141,8 @@ namespace osu.Game.Database
         [Resolved]
         private EzSkillProvider skillProvider { get; set; } = null!;
 
-        private LocalCachedBeatmapMetadataSource localMetadataSource = null!;
+        [Resolved]
+        private LocalCachedBeatmapMetadataSource localMetadataSource { get; set; } = null!;
 
         private readonly Lock ezRealmMetadataBackfillLock = new Lock();
         private bool ezRealmMetadataBackfillQueued;
@@ -251,6 +252,8 @@ namespace osu.Game.Database
             {
                 try
                 {
+                    ensureEzRatingDataRecords();
+
                     if (forceAll)
                         clearEzRealmMetadata(scope);
 
@@ -265,6 +268,28 @@ namespace osu.Game.Database
                 if (!finishEzRealmMetadataBackfillOrTakeDeferred(out scope, out forceAll))
                     return;
             }
+        }
+
+        private void ensureEzRatingDataRecords()
+        {
+            int repairedCount = realmAccess.Write(r =>
+            {
+                int count = 0;
+
+                foreach (var beatmap in r.All<BeatmapInfo>())
+                {
+                    if (beatmap.EzRatingData != null)
+                        continue;
+
+                    beatmap.EzRatingData = new EzRatingData();
+                    count++;
+                }
+
+                return count;
+            });
+
+            if (repairedCount > 0)
+                Logger.Log($"Restored missing Ez rating data for {repairedCount} beatmaps.");
         }
 
         private void beginEzRealmMaintenancePrepNotification()
@@ -590,8 +615,6 @@ namespace osu.Game.Database
                 markStartupProcessingFinished();
                 return;
             }
-
-            localMetadataSource = new LocalCachedBeatmapMetadataSource(storage);
 
             ProcessingTask = Task.Factory.StartNew(() =>
             {
@@ -1470,7 +1493,7 @@ namespace osu.Game.Database
                         return;
 
                     bool settleMissingPp = performanceCalculatorStatus
-                        != EzAnalysisComputation.OfficialPerformanceCalculatorStatus.InitFailed;
+                                           != EzAnalysisComputation.OfficialPerformanceCalculatorStatus.InitFailed;
 
                     if (performanceCalculatorStatus == EzAnalysisComputation.OfficialPerformanceCalculatorStatus.InitFailed)
                     {
@@ -1490,6 +1513,9 @@ namespace osu.Game.Database
 
         private void processOnlineBeatmapSetsWithNoUpdate()
         {
+            if (DebugUtils.IsNUnitRunning)
+                return;
+
             // BeatmapProcessor is responsible for both online and local processing, so a set queued here pays for a
             // full difficulty recalculation whether or not the online lookup ends up resolving. A lookup that cannot
             // resolve also leaves LastOnlineUpdate null, which re-queues the very same sets on the next startup.

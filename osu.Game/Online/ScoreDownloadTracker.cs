@@ -12,7 +12,7 @@ using osu.Game.Scoring;
 
 namespace osu.Game.Online
 {
-    public partial class ScoreDownloadTracker : DownloadTracker<ScoreInfo>
+    public partial class ScoreDownloadTracker : DownloadTracker<IScoreInfo>
     {
         [Resolved(CanBeNull = true)]
         protected ScoreModelDownloader? Downloader { get; private set; }
@@ -24,7 +24,7 @@ namespace osu.Game.Online
         [Resolved]
         private RealmAccess realm { get; set; } = null!;
 
-        public ScoreDownloadTracker(ScoreInfo trackedItem)
+        public ScoreDownloadTracker(IScoreInfo trackedItem)
             : base(trackedItem)
         {
         }
@@ -36,29 +36,35 @@ namespace osu.Game.Online
             if (Downloader == null)
                 return;
 
-            // Used to interact with manager classes that don't support interface types. Will eventually be replaced.
-            var scoreInfo = new ScoreInfo
-            {
-                ID = TrackedItem.ID,
-                OnlineID = TrackedItem.OnlineID,
-                LegacyOnlineID = TrackedItem.LegacyOnlineID
-            };
-
             Downloader.DownloadBegan += downloadBegan;
             Downloader.DownloadFailed += downloadFailed;
 
             // Required local for iOS. Will cause runtime crash if inlined.
-            Guid id = TrackedItem.ID;
+            bool hasLocalId = TrackedItem is ScoreInfo;
+            Guid id = (TrackedItem as ScoreInfo)?.ID ?? Guid.Empty;
             long onlineId = TrackedItem.OnlineID;
             long legacyOnlineId = TrackedItem.LegacyOnlineID;
-            string hash = TrackedItem.Hash;
+            string? hash = (TrackedItem as ScoreInfo)?.Hash;
 
-            realmSubscription = realm.RegisterForNotifications(r => r.All<ScoreInfo>().Where(s =>
-                (s.ID == id
-                 || (s.OnlineID > 0 && s.OnlineID == onlineId)
-                 || (s.LegacyOnlineID > 0 && s.LegacyOnlineID == legacyOnlineId)
-                 || (!string.IsNullOrEmpty(s.Hash) && s.Hash == hash))
-                && !s.DeletePending), (items, _) =>
+            // Realm cannot translate the captured branch condition, so select the predicate before creating the query.
+            realmSubscription = realm.RegisterForNotifications(r =>
+            {
+                if (hasLocalId)
+                {
+                    return r.All<ScoreInfo>().Where(s =>
+                        (s.ID == id
+                         || s.OnlineID > 0 && s.OnlineID == onlineId
+                         || s.LegacyOnlineID > 0 && s.LegacyOnlineID == legacyOnlineId
+                         || !string.IsNullOrEmpty(s.Hash) && s.Hash == hash)
+                        && !s.DeletePending);
+                }
+
+                return r.All<ScoreInfo>().Where(s =>
+                    (s.OnlineID > 0 && s.OnlineID == onlineId
+                     || s.LegacyOnlineID > 0 && s.LegacyOnlineID == legacyOnlineId
+                     || !string.IsNullOrEmpty(s.Hash) && s.Hash == hash)
+                    && !s.DeletePending);
+            }, (items, _) =>
             {
                 if (items.Any(hasLocalReplay))
                     Schedule(() => UpdateState(DownloadState.LocallyAvailable));
@@ -67,7 +73,7 @@ namespace osu.Game.Online
                     Schedule(() =>
                     {
                         UpdateState(DownloadState.NotDownloaded);
-                        attachDownload(Downloader.GetExistingDownload(scoreInfo));
+                        attachDownload(Downloader.GetExistingDownload(TrackedItem));
                     });
                 }
             });

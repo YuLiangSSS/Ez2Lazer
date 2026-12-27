@@ -4,7 +4,6 @@
 using System;
 using osu.Framework.Allocation;
 using osu.Framework.Bindables;
-using osu.Framework.Extensions.Color4Extensions;
 using osu.Framework.Graphics;
 using osu.Framework.Graphics.Containers;
 using osu.Framework.Graphics.Sprites;
@@ -13,6 +12,7 @@ using osu.Framework.Localisation;
 using osu.Game.Beatmaps;
 using osu.Game.EzOsuGame.Configuration;
 using osu.Game.EzOsuGame.Localization;
+using osu.Game.EzOsuGame.UI;
 using osu.Game.Graphics;
 using osu.Game.Graphics.UserInterface;
 using osu.Game.Input.Bindings;
@@ -31,7 +31,7 @@ namespace osu.Game.EzOsuGame.Overlays
         private const float progress_width = 88;
         private const float progress_area_width = 100;
 
-        private Bindable<EzToolbarMusicPlayerStyle> style = new Bindable<EzToolbarMusicPlayerStyle>(EzToolbarMusicPlayerStyle.B);
+        private Bindable<EzToolbarMusicPlayerStyle> style = new Bindable<EzToolbarMusicPlayerStyle>(EzToolbarMusicPlayerStyle.C);
         private Bindable<bool> allowTrackControl = null!;
         private Bindable<WorkingBeatmap> beatmap = null!;
         private MusicController musicController = null!;
@@ -46,7 +46,6 @@ namespace osu.Game.EzOsuGame.Overlays
         private MusicControlButton playButton = null!;
         private MusicControlButton nextButton = null!;
         private MusicControlButton styleButton = null!;
-        private MusicControlButton originalStyleButton = null!;
         private MusicControlButton expandButton = null!;
         private bool? lastIsRunning;
         private double? lastSeekTime;
@@ -72,9 +71,12 @@ namespace osu.Game.EzOsuGame.Overlays
                 Anchor = Anchor.Centre,
                 Origin = Anchor.Centre,
                 Width = progress_width / progress_area_width,
-                Height = 6,
-                FillColour = colours.Yellow,
-                BackgroundColour = colours.YellowDarker.Opacity(0.5f),
+                Height = 0.25f,
+                RelativeSizeAxes = Axes.Both,
+                CornerRadius = EzUIStyleV1.CORNER_RADIUS_CHIP,
+                Masking = true,
+                FillColour = EzUIStyleV1.FORE,
+                BackgroundColour = EzUIStyleV1.BACKGROUND1,
                 OnSeek = onSeek,
                 OnCommit = onCommit,
             };
@@ -90,15 +92,14 @@ namespace osu.Game.EzOsuGame.Overlays
             previousButton = new MusicControlButton(this, "Previous track", FontAwesome.Solid.StepBackward, EzMusicStrings.PREVIOUS_TRACK, () => musicController.PreviousTrack());
             playButton = new MusicControlButton(this, "Play or pause", FontAwesome.Regular.PlayCircle, EzMusicStrings.PLAY_PAUSE, () => musicController.TogglePause());
             nextButton = new MusicControlButton(this, "Next track", FontAwesome.Solid.StepForward, EzMusicStrings.NEXT_TRACK, () => musicController.NextTrack());
-            styleButton = new MusicControlButton(this, "Switch style", FontAwesome.Solid.Random, EzMusicStrings.SWITCH_PLAYER_STYLE, cycleStyle);
-            originalStyleButton = new MusicControlButton(this, "Switch style in A", FontAwesome.Solid.Random, EzMusicStrings.SWITCH_PLAYER_STYLE, cycleStyle);
-            expandButton = new MusicControlButton(this, "Expand player", FontAwesome.Solid.Expand, EzMusicStrings.OPEN_PLAYER, () => StateContainer?.ToggleVisibility());
+            styleButton = new MusicControlButton(this, "Switch style", FontAwesome.Solid.CircleNotch, EzMusicStrings.SWITCH_PLAYER_STYLE, cycleStyle);
+            expandButton = new MusicControlButton(this, "Expand player", FontAwesome.Solid.AngleDown, EzMusicStrings.OPEN_PLAYER, () => StateContainer?.ToggleVisibility());
 
             directControls = new FillFlowContainer
             {
                 Name = "Direct music controls",
-                Anchor = Anchor.Centre,
-                Origin = Anchor.Centre,
+                Anchor = Anchor.CentreLeft,
+                Origin = Anchor.CentreLeft,
                 Direction = FillDirection.Horizontal,
                 RelativeSizeAxes = Axes.Y,
                 AutoSizeAxes = Axes.X,
@@ -108,13 +109,14 @@ namespace osu.Game.EzOsuGame.Overlays
                     previousButton,
                     playButton,
                     nextButton,
-                    styleButton,
                     expandButton,
                 },
             };
 
-            ButtonContent.Add(directControls);
-            Flow.Add(originalStyleButton);
+            MusicButtonFlow.Add(directControls);
+            styleButton.Anchor = Anchor.CentreLeft;
+            styleButton.Origin = Anchor.CentreLeft;
+            MusicButtonFlow.Add(styleButton);
 
             style.BindValueChanged(_ => updateStyle(), true);
         }
@@ -128,6 +130,7 @@ namespace osu.Game.EzOsuGame.Overlays
             beatmap.BindDisabledChanged(_ => Scheduler.AddOnce(updateEnabledStates));
 
             musicController.TrackChanged += trackChanged;
+            musicController.PreviewPlaybackSourceChanged += onPreviewPlaybackSourceChanged;
             updateEnabledStates();
         }
 
@@ -136,7 +139,8 @@ namespace osu.Game.EzOsuGame.Overlays
             base.Update();
 
             var track = musicController.CurrentTrack;
-            bool isRunning = !track.IsDummyDevice && track.IsRunning;
+            var preview = musicController.PreviewPlaybackSource;
+            bool isRunning = preview?.IsRunning ?? (!track.IsDummyDevice && track.IsRunning);
 
             if (lastIsRunning != isRunning)
             {
@@ -146,8 +150,9 @@ namespace osu.Game.EzOsuGame.Overlays
 
             if (CurrentStyle == EzToolbarMusicPlayerStyle.C && !progressBar.Seeking)
             {
-                progressBar.EndTime = track.IsDummyDevice ? 1 : Math.Max(1, track.Length);
-                progressBar.CurrentTime = track.IsDummyDevice ? 0 : track.CurrentTime;
+                double previewEndTime = preview == null ? 1 : Math.Max(1, preview.EndTime);
+                progressBar.EndTime = preview != null ? previewEndTime : track.IsDummyDevice ? 1 : Math.Max(1, track.Length);
+                progressBar.CurrentTime = preview != null ? Math.Clamp(preview.CurrentTime, 0, previewEndTime) : track.IsDummyDevice ? 0 : track.CurrentTime;
             }
         }
 
@@ -189,24 +194,26 @@ namespace osu.Game.EzOsuGame.Overlays
             };
 
             styleButton.TooltipSub = currentStyle;
-            originalStyleButton.TooltipSub = currentStyle;
         }
 
         private void updateEnabledStates()
         {
             bool beatmapDisabled = beatmap.Disabled;
             bool trackControlDisabled = !allowTrackControl.Value;
+            bool previewAvailable = musicController.PreviewPlaybackSource != null;
 
             previousButton.Enabled.Value = !beatmapDisabled && !trackControlDisabled;
             nextButton.Enabled.Value = !beatmapDisabled && !trackControlDisabled;
-            playButton.Enabled.Value = !trackControlDisabled;
-            progressBar.InteractionEnabled = !beatmapDisabled && !trackControlDisabled && !musicController.CurrentTrack.IsDummyDevice;
+            playButton.Enabled.Value = !trackControlDisabled || previewAvailable;
+            progressBar.InteractionEnabled = !beatmapDisabled && (!trackControlDisabled || previewAvailable) && (previewAvailable || !musicController.CurrentTrack.IsDummyDevice);
         }
 
         private void trackChanged(WorkingBeatmap _, TrackChangeDirection __)
         {
             Scheduler.AddOnce(updateEnabledStates);
         }
+
+        private void onPreviewPlaybackSourceChanged() => Scheduler.AddOnce(updateEnabledStates);
 
         private void onSeek(double position)
         {
@@ -261,6 +268,7 @@ namespace osu.Game.EzOsuGame.Overlays
                 return;
 
             musicController.TrackChanged -= trackChanged;
+            musicController.PreviewPlaybackSourceChanged -= onPreviewPlaybackSourceChanged;
         }
 
         private partial class MusicControlButton : ToolbarButton

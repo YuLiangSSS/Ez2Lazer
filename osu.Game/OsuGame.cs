@@ -51,6 +51,7 @@ using osu.Game.EzOsuGame.Performance;
 using osu.Game.EzOsuGame.Pets;
 using osu.Game.EzOsuGame.Scoring;
 using osu.Game.EzOsuGame.Screens.Play;
+using osu.Game.EzOsuGame.Screens.Ranking;
 using osu.Game.EzOsuGame.Wiki;
 using osu.Game.Graphics;
 using osu.Game.Graphics.Containers;
@@ -89,7 +90,6 @@ using osu.Game.Screens.OnlinePlay.Multiplayer;
 using osu.Game.Screens.OnlinePlay.Playlists;
 using osu.Game.Screens.Play;
 using osu.Game.Screens.Play.Leaderboards;
-using osu.Game.Screens.Ranking;
 using osu.Game.Screens.Select;
 using osu.Game.Seasonal;
 using osu.Game.Skinning;
@@ -109,7 +109,7 @@ namespace osu.Game
     /// for initial components that are generally retrieved via DI.
     /// </summary>
     [Cached(typeof(OsuGame))]
-    public partial class OsuGame : OsuGameBase, IKeyBindingHandler<GlobalAction>, ILocalUserPlayInfo, IPerformFromScreenRunner, IOverlayManager, ILinkHandler
+    public partial class OsuGame : OsuGameBase, IKeyBindingHandler<GlobalAction>, ILocalUserPlayInfo, IPerformFromScreenRunner, IOverlayManager, ILinkHandler, IScalingContainerDrawSizeSource
     {
         public override bool SubmitErrorsToSentry => true;
 
@@ -119,6 +119,12 @@ namespace osu.Game
 #else
         public const string IPC_PIPE_NAME = "ez2lazer";
 #endif
+
+        /// <summary>
+        /// The basis for sizing of the game. If the window is at this resolution, sprites and sizes will match 1:1.
+        /// Used as default for <see cref="ScalingContainerTargetDrawSize"/>.
+        /// </summary>
+        public static readonly Vector2 DEFAULT_TARGET_DRAW_SIZE = new Vector2(1024, 768);
 
         /// <summary>
         /// The amount of global offset to apply when a left/right anchored overlay is displayed (ie. settings or notifications).
@@ -181,9 +187,11 @@ namespace osu.Game
 
         private Container topMostOverlayContent;
 
-        private Container footerBasedOverlayContent;
+        private Container footerOverlayContent;
 
         protected ScalingContainer ScreenContainer { get; private set; }
+
+        protected ScalingContainer ScreenChromeContainer { get; private set; }
 
         protected Container ScreenOffsetContainer { get; private set; }
 
@@ -207,8 +215,6 @@ namespace osu.Game
         private SentryLogger sentryLogger;
 
         public virtual StableStorage GetStorageForStableInstall() => null;
-
-        private float toolbarOffset => (Toolbar?.Position.Y ?? 0) + (Toolbar?.DrawHeight ?? 0);
 
         private IdleTracker idleTracker;
 
@@ -320,7 +326,7 @@ namespace osu.Game
             externalOverlays.Add(overlayContainer);
 
             if (overlayContainer is ShearedOverlayContainer)
-                footerBasedOverlayContent.Add(overlayContainer);
+                footerOverlayContent.Add(overlayContainer);
             else
                 overlayContent.Add(overlayContainer);
 
@@ -444,7 +450,8 @@ namespace osu.Game
         {
             sentryLogger.AttachUser(API.LocalUser);
 
-            if (SeasonalUIConfig.ENABLED)
+            if (SeasonalUIConfig.Enabled)
+                // Logo handles disabling dynamically if user changes festive setting, so unnecessary to apply any special handling here.
                 Dependencies.CacheAs(osuLogo = new OsuLogoChristmas { Alpha = 0 });
             else
                 Dependencies.CacheAs(osuLogo = new OsuLogo { Alpha = 0 });
@@ -954,7 +961,10 @@ namespace osu.Game
                         break;
 
                     case ScorePresentType.Results:
-                        screen.Push(new SoloResultsScreen(databasedScore.ScoreInfo));
+                        screen.Push(EzResultsScreenFactory.Create(
+                            databasedScore.ScoreInfo,
+                            LocalConfig.Get<bool>(OsuSetting.UseResultsV2),
+                            Dependencies.Get<EzConfigLayoutStore>().GetResultsPageType()));
                         break;
                 }
             }, validScreens: validScreens);
@@ -982,7 +992,7 @@ namespace osu.Game
         /// Adjust the globally applied <see cref="DrawSizePreservingFillContainer.TargetDrawSize"/> in every <see cref="ScalingContainer"/>.
         /// Useful for changing how the game handles different aspect ratios.
         /// </summary>
-        public virtual Vector2 ScalingContainerTargetDrawSize { get; } = new Vector2(1024, 768);
+        public virtual Vector2 ScalingContainerTargetDrawSize { get; } = DEFAULT_TARGET_DRAW_SIZE;
 
         protected override Container CreateScalingContainer() => new ScalingContainer(ScalingMode.Everything);
 
@@ -1080,8 +1090,30 @@ namespace osu.Game
             // To reproduce, run `TestSceneButtonSystemNavigation` ensuring `TestConstructor` runs before `TestFastShortcutKeys`.
             detachedBeatmapStore?.Dispose();
 
-            // 必须在配置管理器落盘前还原，否则压制值会被当成用户设置持久化。
-            turboMode?.Dispose();
+            // Bindable listeners may update loaded drawables, so restore on the update thread before config managers persist.
+            if (turboMode != null)
+            {
+                if (!IsLoaded)
+                    turboMode.Dispose();
+                else
+                {
+                    var restored = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                    var restoreSchedule = Schedule(_ =>
+                    {
+                        turboMode.Dispose();
+                        restored.SetResult(true);
+                    }, false);
+
+                    if (restored.Task.Wait(TimeSpan.FromSeconds(5)))
+                        turboMode = null;
+                    else
+                    {
+                        // Prevent a queued restore from running after drawable disposal.
+                        restoreSchedule.Cancel();
+                        Logger.Log("Timed out while restoring turbo mode settings during shutdown.", LoggingTarget.Runtime, LogLevel.Error);
+                    }
+                }
+            }
 
             base.Dispose(isDisposing);
 
@@ -1156,7 +1188,7 @@ namespace osu.Game
             if (API is APIAccess api)
                 api.PostNotification = n => Notifications.Post(n);
 
-            ScreenFooter.BackReceptor backReceptor;
+            ScreenFooter.InputReceptor inputReceptor;
 
             Dependencies.CacheAs(idleTracker = new GameIdleTracker(6000));
 
@@ -1171,59 +1203,75 @@ namespace osu.Game
 
             Container logoContainer;
 
-            AddRange(new Drawable[]
+            AddRange(new[]
             {
-                ScreenOffsetContainer = new Container
+                ScreenChromeContainer = new ScalingContainer(preserveDrawSize: false)
                 {
                     RelativeSizeAxes = Axes.Both,
                     Children = new Drawable[]
                     {
-                        ScreenContainer = new ScalingContainer(ScalingMode.ExcludeOverlays)
+                        // The background layer is laid out by the chrome scene itself, outside the toolbar and footer
+                        // insets that shorten the screen stack, so it is fitted to the full scene. The capture buffer
+                        // keeps a proxy of it behind the screens so acrylic backdrops still sample the background.
+                        sceneBackground = new Container { RelativeSizeAxes = Axes.Both, Depth = float.MaxValue },
+                        ScreenOffsetContainer = new Container
                         {
                             RelativeSizeAxes = Axes.Both,
-                            Anchor = Anchor.Centre,
-                            Origin = Anchor.Centre,
                             Children = new Drawable[]
                             {
-                                backReceptor = new ScreenFooter.BackReceptor(),
-                                // Footer / Mod 覆盖层位于 ScreenStack 之外，但必须共享相同的离屏缓冲区，以便 AcrylicBackdropDrawable 可以对歌曲选择界面进行采样。
-                                materialCaptureScope = new MaterialCaptureScope(screenCaptureContent = new Container
+                                ScreenContainer = new ScalingContainer(ScalingMode.ExcludeOverlays)
                                 {
                                     RelativeSizeAxes = Axes.Both,
+                                    Anchor = Anchor.Centre,
+                                    Origin = Anchor.Centre,
                                     Children = new Drawable[]
                                     {
-                                        ScreenStack = new OsuScreenStack
+                                        mainContentFooterPaddingContainer = new Container
                                         {
                                             RelativeSizeAxes = Axes.Both,
-                                            // Behind logo / footer overlays inside the capture buffer.
-                                            Depth = 1,
-                                        },
-                                        logoContainer = new Container { RelativeSizeAxes = Axes.Both },
-                                        // TODO: what is this? why is this?
-                                        // TODO: this is being screen scaled even though it's probably AN OVERLAY.
-                                        footerBasedOverlayContent = new Container
-                                        {
-                                            Depth = -1,
-                                            RelativeSizeAxes = Axes.Both,
-                                        },
-                                        new PopoverContainer
-                                        {
-                                            // Ensure the footer is displayed above any content and/or overlays.
-                                            Depth = -1,
-                                            RelativeSizeAxes = Axes.Both,
-                                            Child = screenStackFooter = new ScreenStackFooter(ScreenStack, backReceptor)
+                                            Children = new Drawable[]
                                             {
-                                                // TODO: this is really really weird and should not exist.
-                                                RequestLogoInFront = inFront => screenCaptureContent.ChangeChildDepth(logoContainer, inFront ? float.MinValue : 0),
-                                                BackButtonPressed = handleBackButton
-                                            },
+                                                inputReceptor = new ScreenFooter.InputReceptor(),
+                                                // Footer overlays share the capture buffer so acrylic backdrops can sample the song select screen.
+                                                materialCaptureScope = new MaterialCaptureScope(screenCaptureContent = new Container
+                                                {
+                                                    RelativeSizeAxes = Axes.Both,
+                                                    Children = new Drawable[]
+                                                    {
+                                                        ScreenStack = new OsuScreenStack
+                                                        {
+                                                            RelativeSizeAxes = Axes.Both,
+                                                            // Behind logo / footer overlays inside the capture buffer.
+                                                            Depth = 1,
+                                                        },
+                                                        logoContainer = new Container { RelativeSizeAxes = Axes.Both },
+                                                        footerOverlayContent = new Container
+                                                        {
+                                                            Depth = -1,
+                                                            RelativeSizeAxes = Axes.Both,
+                                                        },
+                                                    }
+                                                }),
+                                                footerContainer = new PopoverContainer
+                                                {
+                                                    // Ensure the footer is displayed above any content and/or overlays.
+                                                    Depth = -1,
+                                                    RelativeSizeAxes = Axes.Both,
+                                                    Child = screenStackFooter = new ScreenStackFooter(ScreenStack, inputReceptor)
+                                                    {
+                                                        RequestLogoInFront = inFront => screenCaptureContent.ChangeChildDepth(logoContainer, inFront ? float.MinValue : 0),
+                                                        BackButtonPressed = handleBackButton
+                                                    },
+                                                },
+                                            }
                                         },
                                     }
-                                }),
+                                },
                             }
                         },
                     }
                 },
+                logoContainer.CreateProxy(),
                 overlayOffsetContainer = new Container
                 {
                     RelativeSizeAxes = Axes.Both,
@@ -1240,6 +1288,12 @@ namespace osu.Game
             });
 
             Dependencies.CacheAs<IMaterialCaptureRegistrar>(materialCaptureScope);
+
+            // Move the background layer out of the inset screen stack into the chrome scene, and leave a proxy
+            // behind the screens inside the capture buffer for acrylic backdrops.
+            var backgroundLayer = ScreenStack.DetachBackgroundContent();
+            sceneBackground.Add(backgroundLayer);
+            screenCaptureContent.Add(backgroundLayer.CreateProxy().With(d => d.Depth = float.MaxValue));
 
             // Load volume overlay before anything else, so users can adjust volume as soon as feasible after startup.
             loadComponentSingleFile(volume = new VolumeOverlay(), leftFloatingOverlayContent.Add, true);
@@ -1308,7 +1362,7 @@ namespace osu.Game
             loadComponentSingleFile(CreateUpdateManager(), Add, true);
 
             // overlay elements
-            loadComponentSingleFile(FirstRunOverlay = new FirstRunSetupOverlay(), footerBasedOverlayContent.Add, true);
+            loadComponentSingleFile(FirstRunOverlay = new FirstRunSetupOverlay(), footerOverlayContent.Add, true);
             loadComponentSingleFile(new ManageCollectionsDialog(), overlayContent.Add, true);
             loadComponentSingleFile(new EzManageSongsBranchesDialog(), overlayContent.Add, true);
             loadComponentSingleFile(beatmapListing = new BeatmapListingOverlay(), overlayContent.Add, true);
@@ -1331,8 +1385,8 @@ namespace osu.Game
             // Above screens, below logo / footer / sheared overlays (higher Depth = further back).
             loadComponentSingleFile(new EzLayoutLayer { Depth = 0.5f }, screenCaptureContent.Add, true);
             // Ez 编辑器须先于官方 SkinEditor 入树，供 SkinEditorOverlay [Resolved] 注入。
-            loadComponentSingleFile(ezSkinEditor = new EzSkinEditorOverlay(ScreenContainer), overlayContent.Add, true);
-            loadComponentSingleFile(skinEditor = new SkinEditorOverlay(ScreenContainer), overlayContent.Add, true);
+            loadComponentSingleFile(ezSkinEditor = new EzSkinEditorOverlay(ScreenChromeContainer), overlayContent.Add, true);
+            loadComponentSingleFile(skinEditor = new SkinEditorOverlay(ScreenChromeContainer), overlayContent.Add, true);
 
             // 官方与 Ez 互斥显示；切换前须先结束对端会话（保存确认见 SkinEditorOverlay.Show / ToggleEzSkinEditor）。
 
@@ -1527,20 +1581,6 @@ namespace osu.Game
             // Hitsound volume should be set to the same user setting that they previously had for effect volume.
             if (combined < 20261117 && LocalConfig.Get<double>(OsuSetting.HitsoundVolume) == 0.6)
                 LocalConfig.SetValue(OsuSetting.HitsoundVolume, frameworkConfig.Get<double>(FrameworkSetting.VolumeEffect));
-
-            if (combined < 20261203)
-            {
-                // Skins with no author got assigned the "Unknown" author in their .ini file.
-                // Turns out we don't really want this.
-                foreach (var skin in SkinManager.GetAllUsableSkins())
-                {
-                    if (skin.Value.Protected)
-                        continue;
-
-                    if (skin.Value.Creator == "Unknown")
-                        SkinManager.UpdateMetadata(skin, s => s.Creator = string.Empty);
-                }
-            }
         }
 
         private void handleBackButton()
@@ -1913,8 +1953,15 @@ namespace osu.Game
         {
             base.UpdateAfterChildren();
 
+            float toolbarOffset = (Toolbar?.Position.Y ?? 0) + (Toolbar?.DrawHeight ?? 0);
+            float footerOffset = ScreenFooter.DrawHeight * (1 - (ScreenFooter.Y / ScreenFooter.HEIGHT));
+
             ScreenOffsetContainer.Padding = new MarginPadding { Top = toolbarOffset };
             overlayOffsetContainer.Padding = new MarginPadding { Top = toolbarOffset };
+
+            mainContentFooterPaddingContainer.Padding = new MarginPadding { Bottom = footerOffset };
+            // The footer needs to be contained within the scaling container, so negative padding funny business ensues.
+            footerContainer.Padding = new MarginPadding { Bottom = -footerOffset };
 
             adjustGlobalScreenOffset();
 
@@ -1922,6 +1969,9 @@ namespace osu.Game
         }
 
         private float horizontalOffsetAdjust;
+        private PopoverContainer footerContainer;
+        private Container mainContentFooterPaddingContainer;
+        private Container sceneBackground = null!;
 
         /// <summary>
         /// When a screen-edge overlay is present, we push the game content slightly in its direction to create a sense of depth.
@@ -1941,6 +1991,7 @@ namespace osu.Game
                 horizontalOffsetAdjust = 0;
 
             ScreenOffsetContainer.X = horizontalOffsetAdjust;
+            sceneBackground.X = ScreenOffsetContainer.X;
             overlayContent.X = horizontalOffsetAdjust * 1.2f;
         }
 

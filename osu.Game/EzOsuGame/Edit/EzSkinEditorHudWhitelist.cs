@@ -7,6 +7,8 @@ using osu.Game.EzOsuGame.HUD.MusicPlayer;
 using osu.Game.EzOsuGame.HUD.Results;
 using osu.Game.EzOsuGame.Screens.Menu;
 using osu.Game.EzOsuGame.Screens.Visualizer;
+using osu.Game.Screens.RankingV2.Argon;
+using osu.Game.Screens.RankingV2.Legacy;
 
 namespace osu.Game.EzOsuGame.Edit
 {
@@ -18,6 +20,32 @@ namespace osu.Game.EzOsuGame.Edit
         private static readonly HashSet<Type> results = new HashSet<Type>
         {
             typeof(EzResultsScorePanelList),
+            typeof(ArgonScorePanelList),
+            typeof(ArgonBeatmapInfoPanel),
+            typeof(ArgonPlayerInfoPanel),
+            typeof(ArgonResultsFooter),
+            typeof(ArgonScoreRankDisplay),
+            typeof(EzResultsNextStatisticsView),
+            typeof(EzResultsOffsetGraph),
+            typeof(EzResultsScoreComparison),
+            typeof(EzResultsRankHud),
+            typeof(EzResultsJudgementDistribution),
+            typeof(EzResultsTimingDistribution),
+            typeof(EzResultsTimingStatistics),
+            typeof(EzResultsHitResultCount),
+            typeof(EzResultsColumnTimingGraphs),
+            typeof(EzResultsPerformanceBreakdown),
+            typeof(EzResultsHealthGraph),
+            typeof(ArgonScoreStatisticsGrid),
+            typeof(ArgonTotalScorePanel),
+            typeof(LegacyRankingBackgroundOverlay),
+            typeof(LegacyRankingGrade),
+            typeof(LegacyRankingHealthGraph),
+            typeof(LegacyRankingPanel),
+            typeof(LegacyRankingPerfectIndicator),
+            typeof(LegacyOnlineRankingButton),
+            typeof(LegacyRankingRetryButton),
+            typeof(LegacyRankingWatchReplayButton),
         };
 
         private static readonly HashSet<Type> music_player = new HashSet<Type>

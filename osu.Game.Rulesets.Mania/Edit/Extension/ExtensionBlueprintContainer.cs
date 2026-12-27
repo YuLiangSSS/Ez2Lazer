@@ -9,7 +9,6 @@ using osu.Framework.Allocation;
 using osu.Framework.Graphics;
 using osu.Framework.Input.Events;
 using osu.Game.Rulesets.Edit;
-using osu.Game.Rulesets.Mania.Objects;
 using osu.Game.Rulesets.Mania.UI;
 using osu.Game.Rulesets.Objects;
 using osu.Game.Screens.Edit;
@@ -81,6 +80,11 @@ namespace osu.Game.Rulesets.Mania.Edit.Extension
         /// </summary>
         public IReadOnlyList<ExtensionNote> SelectedNotes => SelectedItems.ToArray();
 
+        /// <summary>
+        /// Raised when a cell in the dock becomes the paste anchor.
+        /// </summary>
+        public Action<int, double>? CellSelected { get; set; }
+
         public ExtensionBlueprintContainer(ExtensionColumnSet columnSet, ExtensionArea area, ManiaPlayfield playfield)
         {
             this.columnSet = columnSet;
@@ -119,6 +123,18 @@ namespace osu.Game.Rulesets.Mania.Edit.Extension
         /// Replaces the selection with every note in the dock.
         /// </summary>
         public void SelectAllNotes() => SelectAll();
+
+        /// <summary>
+        /// Replaces the dock selection with <paramref name="notes"/>.
+        /// </summary>
+        public void SelectNotes(IEnumerable<ExtensionNote> notes)
+        {
+            syncBlueprints();
+            DeselectAll();
+
+            foreach (var note in notes)
+                select(note);
+        }
 
         /// <summary>
         /// Clears the dock's selection.
@@ -176,6 +192,9 @@ namespace osu.Game.Rulesets.Mania.Edit.Extension
 
         protected override bool OnMouseDown(MouseDownEvent e)
         {
+            if (e.Button == MouseButton.Left && area.Mode == ExtensionPlacementMode.None)
+                selectCellAt(e.ScreenSpaceMouseDownPosition);
+
             if (e.Button == MouseButton.Left && tryBeginResize(e.ScreenSpaceMouseDownPosition))
                 return true;
 
@@ -183,6 +202,20 @@ namespace osu.Game.Rulesets.Mania.Edit.Extension
                 return true;
 
             return base.OnMouseDown(e);
+        }
+
+        private void selectCellAt(Vector2 screenSpacePosition)
+        {
+            var drawable = area.DrawableColumnAtOrNearest(screenSpacePosition);
+
+            if (area.TimeAt(screenSpacePosition) is not double time)
+                return;
+
+            int columnIndex = drawable == null
+                ? Math.Max(1, columnSet.Columns.Count)
+                : Math.Max(1, columnSet.Columns.IndexOf(drawable.Column));
+
+            CellSelected?.Invoke(columnIndex, beatSnapProvider.SnapTime(time));
         }
 
         protected override bool OnDragStart(DragStartEvent e)
@@ -490,7 +523,12 @@ namespace osu.Game.Rulesets.Mania.Edit.Extension
 
             base.DragOperationCompleted();
 
-            var column = playfield.GetColumnByPosition(GetContainingInputManager().CurrentState.Mouse.Position);
+            var inputManager = GetContainingInputManager();
+
+            if (inputManager == null)
+                return;
+
+            var column = playfield.GetColumnByPosition(inputManager.CurrentState.Mouse.Position);
 
             if (column == null)
                 return;
@@ -520,25 +558,7 @@ namespace osu.Game.Rulesets.Mania.Edit.Extension
 
             foreach (var note in notes)
             {
-                HitObject hitObject;
-
-                if (note.Duration > 0)
-                {
-                    hitObject = new HoldNote
-                    {
-                        Column = target.Index,
-                        StartTime = note.Time,
-                        EndTime = note.Time + note.Duration,
-                    };
-                }
-                else
-                {
-                    hitObject = new Note
-                    {
-                        Column = target.Index,
-                        StartTime = note.Time,
-                    };
-                }
+                HitObject hitObject = ExtensionNoteConversion.ToPlayfieldObject(note, target.Index, note.Time);
 
                 editorBeatmap.Add(hitObject);
                 added.Add(hitObject);

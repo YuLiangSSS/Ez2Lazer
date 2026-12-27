@@ -8,19 +8,38 @@ using osu.Framework.Graphics;
 using osu.Framework.Graphics.Containers;
 using osu.Game.Localisation;
 using osu.Game.Screens.Footer;
+using osuTK;
 
 namespace osu.Game.Graphics.UserInterface
 {
     // todo: remove this once all screens migrate to display the new game footer and back button.
     public partial class BackButton : VisibilityContainer
     {
+        private static readonly Vector2 back_reveal_size = TwoLayerButton.SIZE_EXTENDED + new Vector2(48, 48);
+
         public Action? Action { get; init; }
 
         private readonly TwoLayerButton button;
 
-        public BackButton(ScreenFooter.BackReceptor? receptor = null)
+        private bool allowDisplay;
+
+        /// <summary>
+        /// Whether the current screen permits this button to be revealed near the lower-left corner.
+        /// </summary>
+        public bool AllowDisplay
+        {
+            get => allowDisplay;
+            set
+            {
+                allowDisplay = value;
+                updateVisibility();
+            }
+        }
+
+        public BackButton(ScreenFooter.InputReceptor? receptor = null)
         {
             Size = TwoLayerButton.SIZE_EXTENDED;
+            AlwaysPresent = true;
 
             Child = button = new TwoLayerButton
             {
@@ -34,10 +53,39 @@ namespace osu.Game.Graphics.UserInterface
             if (receptor == null)
             {
                 // if a receptor wasn't provided, create our own locally.
-                Add(receptor = new ScreenFooter.BackReceptor());
+                Add(receptor = new ScreenFooter.InputReceptor());
             }
 
-            receptor.OnBackPressed = () => button.TriggerClick();
+            receptor.OnBackPressed = () => button.TriggerClickWithSound();
+
+            State.Value = Visibility.Hidden;
+        }
+
+        protected override void Update()
+        {
+            base.Update();
+
+            updateVisibility();
+        }
+
+        private void updateVisibility()
+        {
+            var inputManager = GetContainingInputManager();
+            bool nearBackCorner = false;
+
+            if (allowDisplay && inputManager != null)
+            {
+                var mouse = inputManager.CurrentState.Mouse.Position;
+                var quad = ScreenSpaceDrawQuad;
+
+                nearBackCorner = mouse.X <= quad.TopLeft.X + back_reveal_size.X
+                                 && mouse.Y >= quad.BottomLeft.Y - back_reveal_size.Y;
+            }
+
+            Visibility visibility = nearBackCorner ? Visibility.Visible : Visibility.Hidden;
+
+            if (State.Value != visibility)
+                State.Value = visibility;
         }
 
         [BackgroundDependencyLoader]

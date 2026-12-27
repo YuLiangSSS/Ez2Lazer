@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -20,7 +21,6 @@ using osu.Game.Extensions;
 using osu.Game.EzOsuGame.Analysis;
 using osu.Game.EzOsuGame.Configuration;
 using osu.Game.EzOsuGame.UI;
-using osu.Game.EzOsuGame.UserInterface;
 using osu.Game.Graphics;
 using osu.Game.Graphics.Containers;
 using osu.Game.Graphics.Sprites;
@@ -61,6 +61,7 @@ namespace osu.Game.Screens.Select
         private MarqueeContainer titleLabel = null!;
         private OsuHoverContainer artistLink = null!;
         private MarqueeContainer artistLabel = null!;
+        private Container difficultyNameLineHost = null!;
 
         internal string DisplayedTitle { get; private set; } = string.Empty;
         internal string DisplayedArtist { get; private set; } = string.Empty;
@@ -86,17 +87,13 @@ namespace osu.Game.Screens.Select
         private Ez2ConfigManager ezConfig { get; set; } = null!;
 
         private DifficultyDisplay difficultyDisplay = null!;
-        private EzDisplayKpsGraph kpsGraph = null!;
 
         private IBindable<EzAnalysisResult>? ezAnalysisBindable;
         private CancellationTokenSource? ezAnalysisCancellationSource;
         private Bindable<string>? analysisSystemSelection;
 
-        private double lastDrainLengthMs;
-        private double lastBaselineLengthMs;
         private bool wedgeMetricsApplied;
         private bool deferInitialAnalysisUpdate;
-        private EzSongSelectAnalysisDisplay.PanelMetrics lastWedgeMetrics;
 
         private FillFlowContainer statisticsFlow = null!;
 
@@ -111,6 +108,15 @@ namespace osu.Game.Screens.Select
         {
             Masking = true;
             CornerRadius = CORNER_RADIUS;
+
+            statusPill = new BeatmapSetOnlineStatusPill
+            {
+                Anchor = Anchor.CentreLeft,
+                Origin = Anchor.CentreLeft,
+                ShowUnknownStatus = true,
+                TextSize = 14.4f,
+                TextPadding = new MarginPadding { Horizontal = 8f, Vertical = 2f },
+            };
 
             InternalChildren = new Drawable[]
             {
@@ -133,23 +139,20 @@ namespace osu.Game.Screens.Select
                             Shear = -OsuGame.SHEAR,
                             RelativeSizeAxes = Axes.X,
                             AutoSizeAxes = Axes.Y,
-                            Children = new Drawable[]
+                            Child = artistLink = new OsuHoverContainer
                             {
-                                statusPill = new BeatmapSetOnlineStatusPill
+                                RelativeSizeAxes = Axes.X,
+                                AutoSizeAxes = Axes.Y,
+                                Child = artistLabel = new MarqueeContainer
                                 {
-                                    Anchor = Anchor.CentreLeft,
-                                    Origin = Anchor.CentreLeft,
-                                    ShowUnknownStatus = true,
-                                    TextSize = OsuFont.Style.Caption1.Size,
-                                    TextPadding = new MarginPadding { Horizontal = 6, Vertical = 1 },
-                                },
-                                new EzManiaModeFlow
-                                {
-                                    Anchor = Anchor.CentreRight,
-                                    Origin = Anchor.CentreRight,
-                                    Margin = new MarginPadding { Right = 10f },
-                                },
-                            },
+                                    OverflowSpacing = 50,
+                                    CreateContent = () => new OsuSpriteText
+                                    {
+                                        Shadow = true,
+                                        Font = OsuFont.Style.Heading2,
+                                    },
+                                }
+                            }
                         }),
                         new ShearAligningWrapper(new Container
                         {
@@ -173,14 +176,12 @@ namespace osu.Game.Screens.Select
                             RelativeSizeAxes = Axes.X,
                             Height = OsuFont.Style.Heading2.Size,
                             Margin = new MarginPadding { Left = 1f },
-                            Child = artistLink = new OsuHoverContainer
+                            Child = difficultyNameLineHost = new Container
                             {
                                 RelativeSizeAxes = Axes.X,
                                 AutoSizeAxes = Axes.Y,
-                                Child = artistLabel = new MarqueeContainer
-                                {
-                                    OverflowSpacing = 50,
-                                }
+                                Anchor = Anchor.CentreLeft,
+                                Origin = Anchor.CentreLeft,
                             }
                         }),
                         new ShearAligningWrapper(statisticsFlow = new FillFlowContainer
@@ -200,19 +201,7 @@ namespace osu.Game.Screens.Select
                                 lengthStatistic = new Statistic(OsuIcon.Clock),
                                 bpmStatistic = new Statistic(OsuIcon.Metronome)
                                 {
-                                    TooltipText = BeatmapsetsStrings.ShowStatsBpm,
                                     Margin = new MarginPadding { Left = 5f },
-                                },
-                                // KPS 折线图，所有模式通用。尺寸保持与统计栏高度一致。
-                                kpsGraph = new EzDisplayKpsGraph
-                                {
-                                    Anchor = Anchor.CentreLeft,
-                                    Origin = Anchor.CentreLeft,
-                                    Size = new Vector2(300, 30),
-                                    HoverValueEnabled = true,
-                                    Margin = new MarginPadding { Left = 5f },
-                                    Blending = BlendingParameters.Mixture,
-                                    LineColour = Colour4.IndianRed,
                                 },
                             },
                         }),
@@ -223,7 +212,7 @@ namespace osu.Game.Screens.Select
                             AutoSizeAxes = Axes.Y,
                             Margin = new MarginPadding { Left = -SongSelect.WEDGE_CONTENT_MARGIN },
                             Padding = new MarginPadding { Right = -SongSelect.WEDGE_CONTENT_MARGIN },
-                            Child = difficultyDisplay = new DifficultyDisplay(),
+                            Child = difficultyDisplay = new DifficultyDisplay(difficultyNameLineHost, statusPill),
                         }),
                     },
                 }
@@ -310,7 +299,6 @@ namespace osu.Game.Screens.Select
             if (deferInitialAnalysisUpdate)
             {
                 clearEzAnalysisBinding();
-                kpsGraph.SetPoints(EzSongSelectAnalysisDisplay.EMPTY.KpsList);
                 wedgeMetricsApplied = false;
                 difficultyDisplay.ApplyKpcMetrics(EzSongSelectAnalysisDisplay.EMPTY, null);
             }
@@ -324,7 +312,6 @@ namespace osu.Game.Screens.Select
         private void updateEzAnalysisDisplay()
         {
             clearEzAnalysisBinding();
-            kpsGraph.SetPoints(EzSongSelectAnalysisDisplay.EMPTY.KpsList);
             wedgeMetricsApplied = false;
 
             if (working.Value.BeatmapInfo is not BeatmapInfo beatmapInfo)
@@ -383,21 +370,8 @@ namespace osu.Game.Screens.Select
 
         private void applyWedgeMetrics(in EzSongSelectAnalysisDisplay.PanelMetrics metrics, double? skillStar)
         {
-            lastWedgeMetrics = metrics;
             wedgeMetricsApplied = true;
-            applyWedgeKpsGraph(metrics);
             difficultyDisplay.ApplyKpcMetrics(metrics, skillStar);
-        }
-
-        private void applyWedgeKpsGraph(in EzSongSelectAnalysisDisplay.PanelMetrics metrics)
-        {
-            kpsGraph.SetPoints(
-                metrics.KpsList,
-                sourceLengthMs: lastDrainLengthMs,
-                baselineLengthMs: lastBaselineLengthMs,
-                extendToBaseline: true);
-
-            Scheduler.Add(updateKPSGraphSize);
         }
 
         private CancellationTokenSource? lengthBpmCancellationSource;
@@ -425,7 +399,6 @@ namespace osu.Game.Screens.Select
 
                 double drainLength = Math.Round(beatmap.CalculateDrainLength() / rate);
                 double hitLength = Math.Round(beatmapInfo.Length / rate);
-                double audioLength = working.Value.TrackLoaded ? Math.Round(working.Value.Track.Length / rate) : hitLength;
 
                 Schedule(() =>
                 {
@@ -439,24 +412,13 @@ namespace osu.Game.Screens.Select
                         ? $"{bpmMin}"
                         : LocalisableString.Interpolate($"{bpmMin}-{bpmMax} ({SongSelectStrings.MostlyBPM(mostCommonBPM)})");
 
-                    lastDrainLengthMs = drainLength;
-                    lastBaselineLengthMs = Math.Max(drainLength, audioLength);
+                    double onlineOffset = beatmap.BeatmapInfo.BeatmapSet?.OnlineOffset ?? 0;
 
-                    if (wedgeMetricsApplied)
-                        applyWedgeKpsGraph(lastWedgeMetrics);
-
-                    // 由于 bpmStatistic.Text 变化会触发布局动画（100ms），需要延迟更新 KPS 图表尺寸以确保获取正确的宽度
-                    Scheduler.Add(updateKPSGraphSize);
+                    bpmStatistic.TooltipText = onlineOffset != 0
+                        ? LocalisableString.Interpolate($@"{BeatmapsetsStrings.ShowStatsBpm} ({BeatmapsetsStrings.ShowStatsOffset(onlineOffset.ToString(@"N0", CultureInfo.CurrentCulture))})")
+                        : BeatmapsetsStrings.ShowStatsBpm;
                 });
             }, token);
-        }
-
-        private void updateKPSGraphSize()
-        {
-            float availableWidth = DrawWidth - playCount.DrawWidth - favouriteButton.DrawWidth - lengthStatistic.DrawWidth - bpmStatistic.DrawWidth - statisticsFlow.Spacing.X * 3
-                                   - SongSelect.WEDGE_CONTENT_MARGIN * 2;
-            kpsGraph.Width = availableWidth;
-            // Logger.Log($"[EzTest] T: {DrawWidth}, {playCount.DrawWidth}, {favouriteButton.DrawWidth}, {lengthStatistic.DrawWidth}, {bpmStatistic.DrawWidth}", EzAnalysisPersistentStore.LOGGER_NAME);
         }
 
         private CancellationTokenSource? onlineDisplayCancellationSource;

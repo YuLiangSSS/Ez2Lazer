@@ -123,19 +123,19 @@ namespace osu.Game.Rulesets.BMS.UI.BmsSongSelect.Tables
 
                     var songs = folder.Song ?? (IReadOnlyList<TableSongDto?>)Array.Empty<TableSongDto?>();
                     var entries = songs
-                        .Where(s => s != null)
-                        .Select(s => new BmsTableEntry
-                        {
-                            Md5 = (s!.Md5 ?? string.Empty).Trim().ToLowerInvariant(),
-                            Sha256 = (s.Sha256 ?? string.Empty).Trim().ToLowerInvariant(),
-                            Title = s.Title ?? string.Empty,
-                            Artist = s.Artist ?? string.Empty,
-                            Level = folder.Name,
-                            Url = s.Url ?? string.Empty,
-                            AppendUrl = s.AppendUrl ?? string.Empty,
-                        })
-                        .Where(e => !string.IsNullOrEmpty(e.PreferredHash))
-                        .ToList();
+                                  .Where(s => s != null)
+                                  .Select(s => new BmsTableEntry
+                                  {
+                                      Md5 = (s!.Md5 ?? string.Empty).Trim().ToLowerInvariant(),
+                                      Sha256 = (s.Sha256 ?? string.Empty).Trim().ToLowerInvariant(),
+                                      Title = s.Title ?? string.Empty,
+                                      Artist = s.Artist ?? string.Empty,
+                                      Level = folder.Name,
+                                      Url = s.Url ?? string.Empty,
+                                      AppendUrl = s.AppendUrl ?? string.Empty,
+                                  })
+                                  .Where(e => !string.IsNullOrEmpty(e.PreferredHash))
+                                  .ToList();
 
                     if (entries.Count == 0)
                         continue;
@@ -167,18 +167,18 @@ namespace osu.Game.Rulesets.BMS.UI.BmsSongSelect.Tables
             foreach (string level in levelOrder)
             {
                 var songs = elements
-                    .Where(e => string.Equals(e.Level, level, StringComparison.Ordinal))
-                    .Select(e => new
-                    {
-                        md5 = (e.Md5 ?? string.Empty).ToLowerInvariant(),
-                        sha256 = (e.Sha256 ?? string.Empty).ToLowerInvariant(),
-                        title = e.Title ?? string.Empty,
-                        artist = e.Artist ?? string.Empty,
-                        url = e.Url ?? string.Empty,
-                        appendurl = e.AppendUrl ?? string.Empty,
-                    })
-                    .Where(s => !string.IsNullOrEmpty(s.md5) || !string.IsNullOrEmpty(s.sha256))
-                    .ToList();
+                            .Where(e => string.Equals(e.Level, level, StringComparison.Ordinal))
+                            .Select(e => new
+                            {
+                                md5 = (e.Md5 ?? string.Empty).ToLowerInvariant(),
+                                sha256 = (e.Sha256 ?? string.Empty).ToLowerInvariant(),
+                                title = e.Title ?? string.Empty,
+                                artist = e.Artist ?? string.Empty,
+                                url = e.Url ?? string.Empty,
+                                appendurl = e.AppendUrl ?? string.Empty,
+                            })
+                            .Where(s => !string.IsNullOrEmpty(s.md5) || !string.IsNullOrEmpty(s.sha256))
+                            .ToList();
 
                 if (songs.Count == 0)
                     continue;
@@ -273,15 +273,68 @@ namespace osu.Game.Rulesets.BMS.UI.BmsSongSelect.Tables
         [JsonPropertyName("data_url")]
         public string? DataUrlSnake { get; set; }
 
+        [JsonConverter(typeof(StringOrNumberListJsonConverter))]
         public List<string>? LevelOrder { get; set; }
 
         [JsonPropertyName("level_order")]
+        [JsonConverter(typeof(StringOrNumberListJsonConverter))]
         public List<string>? LevelOrderSnake { get; set; }
 
         public string ResolveDataUrl() => DataUrl ?? DataUrlSnake ?? string.Empty;
 
         public IReadOnlyList<string> ResolveLevelOrder()
             => LevelOrder ?? LevelOrderSnake ?? (IReadOnlyList<string>)Array.Empty<string>();
+    }
+
+    public sealed class StringOrNumberListJsonConverter : JsonConverter<List<string>>
+    {
+        public override List<string>? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+        {
+            if (reader.TokenType == JsonTokenType.Null)
+                return null;
+
+            if (reader.TokenType != JsonTokenType.StartArray)
+                throw new JsonException("Expected an array of strings or numbers.");
+
+            var values = new List<string>();
+
+            while (reader.Read() && reader.TokenType != JsonTokenType.EndArray)
+            {
+                switch (reader.TokenType)
+                {
+                    case JsonTokenType.String:
+                        values.Add(reader.GetString() ?? string.Empty);
+                        break;
+
+                    case JsonTokenType.Number:
+                        using (JsonDocument number = JsonDocument.ParseValue(ref reader))
+                            values.Add(number.RootElement.GetRawText());
+                        break;
+
+                    case JsonTokenType.Null:
+                        values.Add(string.Empty);
+                        break;
+
+                    default:
+                        throw new JsonException("Expected level order values to be strings or numbers.");
+                }
+            }
+
+            if (reader.TokenType != JsonTokenType.EndArray)
+                throw new JsonException("Unexpected end of level order array.");
+
+            return values;
+        }
+
+        public override void Write(Utf8JsonWriter writer, List<string> value, JsonSerializerOptions options)
+        {
+            writer.WriteStartArray();
+
+            foreach (string item in value)
+                writer.WriteStringValue(item);
+
+            writer.WriteEndArray();
+        }
     }
 
     public sealed class DifficultyTableElementDto

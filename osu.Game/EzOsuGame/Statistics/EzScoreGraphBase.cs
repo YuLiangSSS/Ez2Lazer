@@ -10,6 +10,7 @@ using osu.Framework.Allocation;
 using osu.Framework.Graphics;
 using osu.Framework.Graphics.Containers;
 using osu.Framework.Graphics.Lines;
+using osu.Framework.Graphics.Primitives;
 using osu.Framework.Graphics.Shapes;
 using osu.Game.Beatmaps;
 using osu.Game.EzOsuGame.Scoring;
@@ -40,7 +41,58 @@ namespace osu.Game.EzOsuGame.Statistics
         protected float LeftMarginConst { get; set; } = 165;
         protected float RightMarginConst { get; set; } = 10;
 
+        /// <summary>
+        /// Whether the left-side statistics text is created. v1 Space Graph keeps this enabled.
+        /// </summary>
+        public bool ShowText { get; set; } = true;
+
+        /// <summary>
+        /// Whether the health curve is drawn. v1 Space Graph keeps this enabled.
+        /// </summary>
+        public bool ShowHealthGraph { get; set; } = true;
+
+        /// <summary>
+        /// Whether judgement-window labels are drawn beside the offset graph. v1 Space Graph keeps this enabled.
+        /// </summary>
+        public bool ShowBoundaryLabels { get; set; } = true;
+
+        /// <summary>
+        /// When true, derived graphs may draw stored score HitEvents before a live replay session is ready.
+        /// </summary>
+        public bool AllowStoredHitEventsFallback { get; set; }
+
+        /// <summary>
+        /// When true, the graph draws <see cref="Score"/> hit events and does not start an independent replay session.
+        /// </summary>
+        public bool UseProvidedHitEventsOnly { get; set; }
+
+        /// <summary>
+        /// Offset already applied to the provided hit events. Coarse drag preview is relative to this value.
+        /// </summary>
+        public double SnapshotOffset { get; set; }
+
+        internal IReadOnlyList<HitEvent> DisplayedEventsForTesting => GetDisplayHitEvents();
+
+        /// <summary>
+        /// Drops the v1 right-side inset so a results HUD host can align this plot with other graphs.
+        /// </summary>
+        public void UseHudPlotMargins()
+        {
+            RightMarginConst = 0;
+        }
+
+        internal RectangleF PlotScreenRect
+            => boundaryContainer.ScreenSpaceDrawQuad.AABBFloat;
+
+        private const float compact_left_margin = 8;
+        private const float boundary_label_margin = 40;
         private const int time_bins = 50;
+
+        private float graphLeftMargin => ShowText
+            ? LeftMarginConst
+            : ShowBoundaryLabels
+                ? boundary_label_margin
+                : compact_left_margin;
 
         private double binSize;
         private double maxTime;
@@ -347,20 +399,23 @@ namespace osu.Game.EzOsuGame.Statistics
             }
 
             ClearInternal();
+            LeftLabelContainer = null;
             textInitialized = false; // 全量刷新后标记文本未初始化，下次 UpdateText 会重建 UI
 
             CalculateV1Accuracy();
             CalculateNowAccuracy();
             updateTimeExtentsFromDisplayEvents();
-            UpdateText();
+
+            if (ShowText)
+                UpdateText();
 
             // 创建边界线专用容器（仅含边界线和标签），在整个生命周期内保持不变
             boundaryContainer = new Container
             {
                 Anchor = Anchor.TopLeft,
                 Origin = Anchor.TopLeft,
-                Position = new Vector2(LeftMarginConst, 0),
-                Size = new Vector2(DrawWidth - LeftMarginConst - RightMarginConst, DrawHeight),
+                Position = new Vector2(graphLeftMargin, 0),
+                Size = new Vector2(DrawWidth - graphLeftMargin - RightMarginConst, DrawHeight),
                 RelativeSizeAxes = Axes.None,
                 AutoSizeAxes = Axes.None,
                 Masking = false
@@ -393,8 +448,8 @@ namespace osu.Game.EzOsuGame.Statistics
             {
                 Anchor = Anchor.TopLeft,
                 Origin = Anchor.TopLeft,
-                Position = new Vector2(LeftMarginConst, 0),
-                Size = new Vector2(DrawWidth - LeftMarginConst - RightMarginConst, DrawHeight),
+                Position = new Vector2(graphLeftMargin, 0),
+                Size = new Vector2(DrawWidth - graphLeftMargin - RightMarginConst, DrawHeight),
                 RelativeSizeAxes = Axes.None,
                 AutoSizeAxes = Axes.None,
                 Masking = false
@@ -411,7 +466,7 @@ namespace osu.Game.EzOsuGame.Statistics
         {
             var pointList = new List<(Vector2 pos, Color4 colour)>();
 
-            float availableWidth = DrawWidth - LeftMarginConst - RightMarginConst;
+            float availableWidth = DrawWidth - graphLeftMargin - RightMarginConst;
 
             foreach (var e in sortedHitEvents)
             {
@@ -520,7 +575,9 @@ namespace osu.Game.EzOsuGame.Statistics
             if (ReplaySessionScore == null)
                 RecalculateNowFromDisplayEvents();
 
-            UpdateText();
+            if (ShowText)
+                UpdateText();
+
             redrawScatterAndHealthWithOffset(fakeOffset);
         }
 
@@ -530,6 +587,9 @@ namespace osu.Game.EzOsuGame.Statistics
         /// </summary>
         protected async Task RefreshFromService()
         {
+            if (UseProvidedHitEventsOnly)
+                return;
+
             var inputScore = ResolveInputScore();
 
             if (inputScore == null)
@@ -590,6 +650,13 @@ namespace osu.Game.EzOsuGame.Statistics
         /// <param name="newOffset">新的 offset 值</param>
         protected void OnOffsetChanged(double newOffset)
         {
+            if (UseProvidedHitEventsOnly)
+            {
+                LastApplyOffset = SnapshotOffset;
+                RefreshDisplayOnly(newOffset);
+                return;
+            }
+
             debounceCancellation?.Cancel();
             debounceCancellation = new CancellationTokenSource();
 
@@ -643,6 +710,9 @@ namespace osu.Game.EzOsuGame.Statistics
 
         private void drawHealthLine()
         {
+            if (!ShowHealthGraph)
+                return;
+
             var healthEvents = GetHealthHitEvents().OrderBy(e => e.HitObject.StartTime).ToList();
 
             if (healthEvents.Count < 2)
@@ -652,7 +722,7 @@ namespace osu.Game.EzOsuGame.Statistics
 
             List<Vector2> healthPoints = new List<Vector2>(healthEvents.Count);
 
-            float availableWidth = DrawWidth - LeftMarginConst - RightMarginConst;
+            float availableWidth = DrawWidth - graphLeftMargin - RightMarginConst;
 
             for (int i = 0; i < healthEvents.Count; i++)
             {
@@ -664,7 +734,7 @@ namespace osu.Game.EzOsuGame.Statistics
                 healthPoints.Add(new Vector2(x, y));
             }
 
-            graphContainer.Add(new Path
+            graphContainer.Add(new HealthLine
             {
                 Anchor = Anchor.TopLeft,
                 Origin = Anchor.TopLeft,
@@ -677,7 +747,7 @@ namespace osu.Game.EzOsuGame.Statistics
 
         private void drawBoundaryLine(HitResult result, bool isNegative)
         {
-            float availableWidth = DrawWidth - LeftMarginConst - RightMarginConst;
+            float availableWidth = DrawWidth - graphLeftMargin - RightMarginConst;
             int sampleCount = Math.Max(2, Math.Min(240, (int)Math.Ceiling(availableWidth / 8f)));
             double sign = isNegative ? -1 : 1;
             var vertices = new List<Vector2>(sampleCount);
@@ -702,6 +772,9 @@ namespace osu.Game.EzOsuGame.Statistics
                 Vertices = vertices.ToArray()
             });
 
+            if (!ShowBoundaryLabels)
+                return;
+
             // 在左侧标签区域绘制判定标签（优先使用 LeftLabelContainer）
             double firstBoundary = UpdateBoundary(result, minTime) * sign;
             var label = new OsuSpriteText
@@ -722,12 +795,16 @@ namespace osu.Game.EzOsuGame.Statistics
             }
             else
             {
-                // 没有预留标签区域则回退：在左侧统计区附近绘制，文字垂直居中对齐
+                // 没有预留标签区域则回退：贴在绘图区左侧，文字右对齐以免画出宿主
                 label.Anchor = Anchor.TopLeft;
-                label.Origin = Anchor.CentreLeft;
-                label.X = LeftMarginConst - 25;
+                label.Origin = Anchor.CentreRight;
+                label.X = graphLeftMargin - 4;
                 AddInternal(label);
             }
+        }
+
+        internal partial class HealthLine : Path
+        {
         }
 
         private float projectOffsetToY(double offset, double? time)

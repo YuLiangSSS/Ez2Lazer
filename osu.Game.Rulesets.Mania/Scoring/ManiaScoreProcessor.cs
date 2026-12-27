@@ -118,6 +118,12 @@ namespace osu.Game.Rulesets.Mania.Scoring
             refreshStableAvailability();
         }
 
+        public override void ApplyJudgeModeOverride(EzEnumJudgeMode? judgeMode)
+        {
+            if (judgeMode != null)
+                JudgeModeOverride = judgeMode;
+        }
+
         public override void ApplyBeatmap(IBeatmap beatmap)
         {
             refreshStableAvailability();
@@ -282,6 +288,12 @@ namespace osu.Game.Rulesets.Mania.Scoring
             score.Accuracy = AccuracyClassic.Value;
             score.Rank = RankFromScore(AccuracyClassic.Value, ScoreResultCounts);
         }
+
+        /// <summary>
+        /// Calculates the score rank using the default accuracy cutoffs.
+        /// </summary>
+        public ScoreRank RankFromScore(double accuracy, IReadOnlyDictionary<HitResult, int> results)
+            => RankFromScore(accuracy, results, false);
 
         public override ScoreRank RankFromScore(double accuracy, IReadOnlyDictionary<HitResult, int> results, bool useDefaultCutoffs = false)
         {

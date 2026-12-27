@@ -15,6 +15,7 @@ using osu.Framework.Bindables;
 using osu.Framework.Development;
 using osu.Framework.Extensions;
 using osu.Framework.Extensions.Color4Extensions;
+using osu.Framework.Extensions.ObjectExtensions;
 using osu.Framework.Graphics;
 using osu.Framework.Graphics.Colour;
 using osu.Framework.Graphics.Containers;
@@ -29,6 +30,7 @@ using osu.Framework.Localisation;
 using osu.Framework.Logging;
 using osu.Framework.Screens;
 using osu.Framework.Threading;
+using osu.Game.Audio;
 using osu.Game.Beatmaps;
 using osu.Game.Collections;
 using osu.Game.Configuration;
@@ -43,6 +45,7 @@ using osu.Game.EzOsuGame.Mods;
 using osu.Game.EzOsuGame.Online;
 using osu.Game.EzOsuGame.Overlays;
 using osu.Game.EzOsuGame.Pets;
+using osu.Game.EzOsuGame.Screens.Ranking;
 using osu.Game.EzOsuGame.UI;
 using osu.Game.EzOsuGame.UserInterface;
 using osu.Game.Graphics;
@@ -64,7 +67,6 @@ using osu.Game.Screens.Backgrounds;
 using osu.Game.Screens.Footer;
 using osu.Game.Screens.Menu;
 using osu.Game.Screens.Play;
-using osu.Game.Screens.Ranking;
 using osu.Game.Skinning;
 using osu.Game.Storyboards;
 using osu.Game.Utils;
@@ -193,11 +195,14 @@ namespace osu.Game.Screens.Select
 
         private InputManager inputManager = null!;
 
+        private readonly Bindable<IReadOnlyList<Mod>> mods = new Bindable<IReadOnlyList<Mod>>();
+
         private readonly RealmPopulatingOnlineLookupSource onlineLookupSource = new RealmPopulatingOnlineLookupSource();
 
         private Bindable<bool> configBackgroundBlur = null!;
         private Bindable<EzMaterialUiMode> materialUiMode = null!;
         private Bindable<bool> useEzBackground = null!;
+        private Bindable<bool> configUseResultsV2 = null!;
         private Bindable<bool> showConvertedBeatmaps = null!;
 
         /// <summary>
@@ -250,7 +255,6 @@ namespace osu.Game.Screens.Select
                     Anchor = Anchor.Centre,
                     Origin = Anchor.Centre,
                     RelativeSizeAxes = Axes.Both,
-                    Padding = new MarginPadding { Bottom = ScreenFooter.HEIGHT },
                     Child = new OsuContextMenuContainer
                     {
                         RelativeSizeAxes = Axes.Both,
@@ -345,6 +349,7 @@ namespace osu.Game.Screens.Select
                                                         {
                                                             carousel = new BeatmapCarousel
                                                             {
+                                                                // TODO: Not sure this is actually required. At very least, it doesn't seem to be correct since the new footer was added.
                                                                 BleedTop = FilterControl.HEIGHT_FROM_SCREEN_TOP + 5,
                                                                 BleedBottom = ScreenFooter.HEIGHT + 5,
                                                                 RelativeSizeAxes = Axes.Both,
@@ -438,6 +443,7 @@ namespace osu.Game.Screens.Select
             songSelectDimAppliesToPlayerLoader = ezConfig.GetBindable<bool>(Ez2Setting.SongSelectDimAppliesToPlayerLoader);
 
             keySoundPreview = ezConfig.GetBindable<KeySoundPreviewMode>(Ez2Setting.KeySoundPreviewMode);
+            configUseResultsV2 = config.GetBindable<bool>(OsuSetting.UseResultsV2);
             showConvertedBeatmaps = config.GetBindable<bool>(OsuSetting.ShowConvertedBeatmaps);
 
             ezSongSelectHoverSyncCarousel = ezConfig.GetBindable<bool>(Ez2Setting.EzSongSelectHoverSyncCarousel);
@@ -486,7 +492,7 @@ namespace osu.Game.Screens.Select
             footerButtonMods = new FooterButtonMods(modSelectOverlay)
             {
                 Hotkey = GlobalAction.ToggleModSelection,
-                Mods = Mods,
+                Mods = mods,
                 Ruleset = Ruleset,
                 RequestDeselectAllMods = () => modRestoreController.ClearOrRestore(Mods, modSelectOverlay),
             };
@@ -575,7 +581,8 @@ namespace osu.Game.Screens.Select
 
             detailsArea.Height = wedgesContainer.ChildSize.Y - titleWedge.LayoutSize.Y - 4;
 
-            float widescreenBonusWidth = Math.Max(0, DrawWidth / DrawHeight - 2f);
+            // constant adjustment here is manually fine tuned based on requirements.
+            float widescreenBonusWidth = Math.Max(0, DrawWidth / DrawHeight - 2.14f);
             float leftMax = 700 + widescreenBonusWidth * 100;
             float rightMax = 700 + widescreenBonusWidth * 300;
 
@@ -690,13 +697,13 @@ namespace osu.Game.Screens.Select
 
         private bool isHandlingLooping;
 
-        private void beginLooping()
+        private void beginLooping(bool preserveCurrentTrackPosition = false)
         {
             Debug.Assert(!isHandlingLooping);
 
             isHandlingLooping = true;
 
-            ensureTrackLooping(Beatmap.Value, TrackChangeDirection.None);
+            ensureTrackLooping(Beatmap.Value, TrackChangeDirection.None, preserveCurrentTrackPosition);
 
             music.TrackChanged += ensureTrackLooping;
         }
@@ -708,6 +715,10 @@ namespace osu.Game.Screens.Select
                 return;
 
             ezPreviewManager.StopPreview();
+            SetExternalPreviewPlaybackSource(null);
+
+            if (ReferenceEquals(music.PreviewPlaybackSource, ezPreviewManager))
+                music.SetPreviewPlaybackSource(null);
 
             music.CurrentTrack.Looping = isHandlingLooping = false;
 
@@ -715,12 +726,26 @@ namespace osu.Game.Screens.Select
         }
 
         private void ensureTrackLooping(IWorkingBeatmap beatmap, TrackChangeDirection changeDirection)
+            => ensureTrackLooping(beatmap, changeDirection, preserveCurrentTrackPosition: false);
+
+        private void ensureTrackLooping(IWorkingBeatmap beatmap, TrackChangeDirection changeDirection, bool preserveCurrentTrackPosition)
         {
             // 主 BGM 在 storyboard 里的谱面，预览开关关了也得让 storyboard 把音乐播出来。
             // BMS 用自己的 BmsChartPreviewPlayer（ControlGlobalMusic=false），那条路本来就无条件播，不走这里。
             bool storyboardCarriesMusic = ControlGlobalMusic && StoryboardSampleInfoExtensions.CarriesBackgroundMusicIn(beatmap);
 
-            if (!ezPreviewManager.StartPreview(beatmap, ignoreEnabled: storyboardCarriesMusic) && keySoundPreview.Value == 0)
+            bool previewStarted = ezPreviewManager.StartPreview(beatmap,
+                ignoreEnabled: storyboardCarriesMusic,
+                preserveCurrentTrackPosition: preserveCurrentTrackPosition);
+
+            SetExternalPreviewPlaybackSource(previewStarted ? ezPreviewManager : null);
+
+            if (previewStarted)
+                music.SetPreviewPlaybackSource(ezPreviewManager);
+            else if (ReferenceEquals(music.PreviewPlaybackSource, ezPreviewManager))
+                music.SetPreviewPlaybackSource(null);
+
+            if (!previewStarted && keySoundPreview.Value == 0)
             {
                 ezPreviewManager.StopPreview();
             }
@@ -743,6 +768,8 @@ namespace osu.Game.Screens.Select
         {
             if (!this.IsCurrentScreen())
                 return;
+
+            FilterControl.SaveSearchHistory();
 
             if (!checkBeatmapValidForSelection(beatmap))
                 return;
@@ -804,10 +831,10 @@ namespace osu.Game.Screens.Select
                 {
                     var id = Beatmap.Value.BeatmapInfo.ID;
 
-                    bool stillPresent = realm.Run(r =>
+                    (bool stillPresent, bool hidden) = realm.Run(r =>
                     {
                         var found = r.Find<BeatmapInfo>(id);
-                        return found?.BeatmapSet is { DeletePending: false };
+                        return (found?.BeatmapSet is { DeletePending: false, Protected: false }, found?.Hidden == true);
                     });
 
                     if (!stillPresent)
@@ -817,6 +844,9 @@ namespace osu.Game.Screens.Select
                         performDebounceSelection();
                         return picked;
                     }
+
+                    if (hidden)
+                        refetch = true;
                 }
 
                 var currentBeatmap = beatmaps.GetWorkingBeatmap(Beatmap.Value.BeatmapInfo, refetch);
@@ -891,7 +921,7 @@ namespace osu.Game.Screens.Select
         {
             onEzSongSelectEntering(e);
             base.OnEntering(e);
-            setBackgroundWeatherContext(isMainMenu: false);
+            setBackgroundAtmosphereContext(isMainMenu: false);
 
             this.FadeIn();
             onArrivingAtScreen();
@@ -900,10 +930,11 @@ namespace osu.Game.Screens.Select
         public override void OnResuming(ScreenTransitionEvent e)
         {
             base.OnResuming(e);
-            setBackgroundWeatherContext(isMainMenu: false);
+            setBackgroundAtmosphereContext(isMainMenu: false);
+            reloadBackgroundFromSettings();
 
             this.FadeIn(fade_duration, Easing.OutQuint);
-            onArrivingAtScreen();
+            onArrivingAtScreen(preserveCurrentTrackPosition: ControlGlobalMusic && music.IsPlaying);
 
             // 保持原样
             ensureGlobalBeatmapValid(refetch: true);
@@ -915,7 +946,12 @@ namespace osu.Game.Screens.Select
                 // restart playback on returning to song select, regardless.
                 // not sure this should be a permanent thing (we may want to leave a user pause paused even on returning)
                 music.ResetTrackAdjustments();
-                music.Play(requestedByUser: true);
+
+                if (music.Play(requestedByUser: true))
+                {
+                    // Seeking a completed track can leave its reported running state ahead of the audio backend.
+                    music.CurrentTrack.StartAsync();
+                }
             }
         }
 
@@ -946,15 +982,17 @@ namespace osu.Game.Screens.Select
             return carousel.GetFilteredBeatmaps();
         }
 
-        private void onArrivingAtScreen()
+        private void onArrivingAtScreen(bool preserveCurrentTrackPosition = false)
         {
             manageCollectionsDialog?.FilteredBeatmapsProvider = getFilteredBeatmaps;
+
+            mods.BindTo(Mods);
 
             modSelectOverlay.Beatmap.BindTo(Beatmap);
             modSelectOverlay.Ruleset.BindTo(Ruleset);
             // required due to https://github.com/ppy/osu-framework/issues/3218
             modSelectOverlay.SelectedMods.Disabled = false;
-            modSelectOverlay.SelectedMods.BindTo(Mods);
+            modSelectOverlay.SelectedMods.BindTo(mods);
 
             carousel.VisuallyFocusSelected = false;
 
@@ -975,12 +1013,14 @@ namespace osu.Game.Screens.Select
                     });
                 }
 
-                beginLooping();
+                beginLooping(preserveCurrentTrackPosition);
             }
 
             Beatmap.BindValueChanged(updateVariousState, true);
             Ruleset.BindValueChanged(updateBeatmapPreviewSelection);
             Mods.BindValueChanged(updatePreviewSelectionFromModsChange, true);
+
+            tryPushRulesetSoloSongSelect(Ruleset.Value);
         }
 
         private void updateVariousState(ValueChangedEvent<WorkingBeatmap> e)
@@ -1000,8 +1040,40 @@ namespace osu.Game.Screens.Select
             updateBeatmapPreviewSelection();
         }
 
-        private void updateBeatmapPreviewSelection(ValueChangedEvent<RulesetInfo> _)
-            => updateBeatmapPreviewSelection();
+        private void updateBeatmapPreviewSelection(ValueChangedEvent<RulesetInfo> change)
+        {
+            if (tryPushRulesetSoloSongSelect(change.NewValue))
+                return;
+
+            updateBeatmapPreviewSelection();
+        }
+
+        private bool tryPushRulesetSoloSongSelect(RulesetInfo ruleset)
+        {
+            if (!this.IsCurrentScreen() || GetType() != typeof(SoloSongSelect))
+                return false;
+
+            try
+            {
+                if (ruleset.CreateInstance() is not IRulesetSoloSongSelectFactory factory)
+                    return false;
+
+                this.Push(factory.CreateSoloSongSelect());
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Logger.Error(ex, $"Failed to create solo song select for ruleset '{ruleset.ShortName}'.");
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// Connects a ruleset-owned playback source to the beatmap preview overlay.
+        /// </summary>
+        /// <param name="source">The playback source, or <see langword="null" /> to use the global music track.</param>
+        protected void SetExternalPreviewPlaybackSource(IExternalPreviewPlaybackSource? source)
+            => ezBeatmapPreviewOverlay.SetExternalPlaybackSource(source);
 
         private void updatePreviewSelectionFromModsChange(ValueChangedEvent<IReadOnlyList<Mod>> e)
         {
@@ -1099,10 +1171,12 @@ namespace osu.Game.Screens.Select
             previewPlayableCancellation?.Dispose();
             previewPlayableCancellation = null;
 
-            modSelectOverlay.SelectedMods.UnbindFrom(Mods);
+            modSelectOverlay.SelectedMods.UnbindFrom(mods);
             modSelectOverlay.Ruleset.UnbindFrom(Ruleset);
             modSelectOverlay.Beatmap.UnbindFrom(Beatmap);
             modSelectOverlay.Hide();
+
+            mods.UnbindBindings();
 
             updateWedgeVisibility();
 
@@ -1222,10 +1296,25 @@ namespace osu.Game.Screens.Select
 
             return usingEzBackground
                 ? new BackgroundScreenDefault()
-                : new BackgroundScreenBeatmap(Beatmap.Value, BackgroundWeatherUsage.SongSelect);
+                : new BackgroundScreenBeatmap(Beatmap.Value, BackgroundAtmosphereUsage.SongSelect);
         }
 
-        private void setBackgroundWeatherContext(bool isMainMenu)
+        // The Ez skin editor detaches every beatmap background down to the global menu background.
+        // Closing it only restores the background of the screen that is current at that moment. If the
+        // editor is closed on a screen above song select (e.g. results), that screen exits with its
+        // restored background and song select resumes over the menu background, and switching beatmaps
+        // only updates an existing beatmap background. Re-apply song select's own background choice on
+        // resume; CreateBackground decides from the user's settings (beatmap wallpaper or the Ez/menu
+        // background), and an unchanged background is not pushed again.
+        private void reloadBackgroundFromSettings()
+        {
+            if (EzSkinEditorActiveState.Active)
+                return;
+
+            RefreshBackground();
+        }
+
+        private void setBackgroundAtmosphereContext(bool isMainMenu)
         {
             if (CurrentBackgroundScreen is BackgroundScreenDefault background)
                 background.SetMainMenuContext(isMainMenu);
@@ -1236,13 +1325,17 @@ namespace osu.Game.Screens.Select
         {
             DetachOwnedBackground();
             EzSkinEditorActiveState.SuppressBackgroundDraw(CurrentBackgroundScreen);
-            ezBeatmapPreviewOverlay.SetPlaybackSuspended(true);
+
+            if (ezBeatmapPreviewOverlay.IsNotNull())
+                ezBeatmapPreviewOverlay.SetPlaybackSuspended(true);
         }
 
         internal void ResumeFromSkinEditor()
         {
             EzSkinEditorActiveState.RestoreBackgroundDraw();
-            ezBeatmapPreviewOverlay.SetPlaybackSuspended(false);
+
+            if (ezBeatmapPreviewOverlay.IsNotNull())
+                ezBeatmapPreviewOverlay.SetPlaybackSuspended(false);
         }
 
         private void updateBackgroundDim()
@@ -1307,17 +1400,46 @@ namespace osu.Game.Screens.Select
 
         private ScheduledDelegate? filterDebounce;
 
+        private bool initialCarouselFilterBound;
+
+        private FilterCriteria? pendingInitialCriteria;
+
+        protected override void UpdateAfterChildren()
+        {
+            base.UpdateAfterChildren();
+
+            if (initialCarouselFilterBound || pendingInitialCriteria == null)
+                return;
+
+            // 高度还没排出来时用真实值，不能拿一个假的屏幕高度去居中。下一帧布局有效后再绑首屏。
+            if (carousel.DrawHeight <= 1)
+                return;
+
+            // Consume the main-menu enter defer. The initial filter itself is no longer scheduled.
+            onEzGetFilterScheduleDelay(true);
+
+            initialCarouselFilterBound = true;
+            FilterCriteria criteria = pendingInitialCriteria;
+            pendingInitialCriteria = null;
+            carousel.PresentInitialFilterSynchronously(criteria);
+        }
+
         private void criteriaChanged(FilterCriteria criteria)
         {
             filterDebounce?.Cancel();
 
-            // The first filter needs to be applied immediately as this triggers the initial carousel load.
-            bool isFirstFilter = filterDebounce == null;
+            if (!initialCarouselFilterBound)
+            {
+                pendingInitialCriteria = criteria;
+                return;
+            }
 
             // Criteria change may have included a ruleset change which made the current selection invalid.
+            // Cancel any in-flight filter for the superseded criteria so it cannot apply stale results during debounce.
+            carousel.CancelPendingFilter();
             bool isSelectionValid = checkBeatmapValidForSelection(Beatmap.Value.BeatmapInfo);
 
-            filterDebounce = Scheduler.AddDelayed(() => carousel.Filter(criteria, !isSelectionValid), GetFilterScheduleDelay(isFirstFilter, isSelectionValid));
+            filterDebounce = Scheduler.AddDelayed(() => carousel.Filter(criteria, !isSelectionValid), GetFilterScheduleDelay(false, isSelectionValid));
         }
 
         /// <summary>
@@ -1662,13 +1784,16 @@ namespace osu.Game.Screens.Select
 
         void ISongSelect.PresentScore(ScoreInfo score, ScorePresentType presentType)
         {
+            // Unbind earlier than `OnSuspending` to avoid footer button state updating on showing a replay.
+            mods.UnbindBindings();
+
             switch (presentType)
             {
                 case ScorePresentType.Results:
                     Debug.Assert(Beatmap.Value.BeatmapInfo.Equals(score.BeatmapInfo));
                     Debug.Assert(Ruleset.Value.Equals(score.Ruleset));
 
-                    this.Push(new SoloResultsScreen(score));
+                    this.Push(EzResultsScreenFactory.Create(score, configUseResultsV2.Value, ezLayoutLayer?.Store.GetResultsPageType() ?? EzResultsPageType.EzV2));
                     break;
 
                 case ScorePresentType.Gameplay:

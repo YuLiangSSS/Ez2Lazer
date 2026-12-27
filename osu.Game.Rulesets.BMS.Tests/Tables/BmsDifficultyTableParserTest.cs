@@ -5,6 +5,7 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Text.Json;
 using NUnit.Framework;
 using osu.Game.Rulesets.BMS.Beatmaps;
 using osu.Game.Rulesets.BMS.UI.BmsSongSelect.Bars;
@@ -51,6 +52,22 @@ namespace osu.Game.Rulesets.BMS.Tests.Tables
             Assert.That(table.Levels[0].Entries[1].PreferredDownloadUrl, Is.EqualTo("https://example.com/b.zip"));
             Assert.That(table.Levels[1].Entries[0].HasDownloadUrl, Is.False);
             Assert.That(table.Levels[1].Entries[0].PreferredHash, Is.EqualTo("cccccccccccccccccccccccccccccccc"));
+        }
+
+        [Test]
+        public void DifficultyTableHeader_ParsesNumericAndStringLevelOrderValues()
+        {
+            const string json = """
+                                {
+                                  "name": "PMS table",
+                                  "level_order": [0, 1, 10, "!i"]
+                                }
+                                """;
+
+            var header = JsonSerializer.Deserialize<DifficultyTableHeaderDto>(json);
+
+            Assert.That(header, Is.Not.Null);
+            Assert.That(header!.ResolveLevelOrder(), Is.EqualTo(new[] { "0", "1", "10", "!i" }));
         }
 
         [Test]
@@ -147,7 +164,7 @@ namespace osu.Game.Rulesets.BMS.Tests.Tables
         public void FavoritesSql_DoesNotReferenceTablesDirectory()
         {
             // Isolation smoke: embedded favorite SQL must not mention EzBMS/tables.
-            string json = readEmbedded("osu.Game.Rulesets.BMS.Resources.Raja.folder.default.json");
+            string json = readEmbedded("osu.Game.Rulesets.BMS.Resources.BmsSongSelect.folder.default.json");
             Assert.That(json.Contains("FAVORITE", StringComparison.OrdinalIgnoreCase), Is.True);
             Assert.That(json.Contains("EzBMS/tables", StringComparison.OrdinalIgnoreCase), Is.False);
             Assert.That(json.Contains("difficulty table", StringComparison.OrdinalIgnoreCase), Is.False);

@@ -95,8 +95,8 @@ namespace osu.Game.Rulesets.BMS.UI
                 },
                 new SettingsButtonV2
                 {
-                    Text = BmsStrings.SETTINGS_OPEN_RAJA_SONG_SELECT,
-                    Action = openRajaBmsSongSelect,
+                    Text = BmsStrings.SETTINGS_OPEN_DEDICATED_SONG_SELECT,
+                    Action = openBmsSongSelect,
                 },
                 new SettingsButtonV2
                 {
@@ -273,7 +273,7 @@ namespace osu.Game.Rulesets.BMS.UI
 
         private void openStandardBmsSongSelect() => openSongSelectScreen(new BmsUiSongSelect.BmsSoloSongSelect());
 
-        private void openRajaBmsSongSelect() => openSongSelectScreen(new BmsBmsSongSelect());
+        private void openBmsSongSelect() => openSongSelectScreen(new BmsBmsSongSelect());
 
         private void openTablesFolder()
         {
@@ -501,7 +501,7 @@ namespace osu.Game.Rulesets.BMS.UI
                 var beatmapHashes = new List<string>();
                 const int page_size = 256;
 
-                for (int offset = 0; ; offset += page_size)
+                for (int offset = 0;; offset += page_size)
                 {
                     IReadOnlyList<BMSChartCache> charts = beatmapManager.GetChartPage(offset, page_size);
 

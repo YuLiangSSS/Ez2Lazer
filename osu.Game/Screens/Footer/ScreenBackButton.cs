@@ -12,13 +12,12 @@ namespace osu.Game.Screens.Footer
 {
     public partial class ScreenBackButton : ScreenFooterButton
     {
-        // The back button is wider than a regular footer button so that screens which place a button
-        // directly above it (EzQuickRotationPickScreen) can align to the same width.
-        public new const float BUTTON_WIDTH = 240;
+        public new const float BUTTON_WIDTH = 138;
 
         public ScreenBackButton()
         {
             Width = BUTTON_WIDTH;
+            X = -18;
         }
 
         public sealed override bool ReceivePositionalInputAt(Vector2 screenSpacePos)
@@ -27,8 +26,8 @@ namespace osu.Game.Screens.Footer
             // Need to apply more than 1x inflation due to shear.
             var inputRectangle = DrawRectangle.Inflate(new MarginPadding
             {
-                Left = OsuGame.SCREEN_EDGE_MARGIN,
-                // Bottom = OsuGame.SCREEN_EDGE_MARGIN * 2,
+                Left = OsuGame.SCREEN_EDGE_MARGIN * 2,
+                Bottom = OsuGame.SCREEN_EDGE_MARGIN * 2,
             });
 
             return inputRectangle.Contains(ToLocalSpace(screenSpacePos));

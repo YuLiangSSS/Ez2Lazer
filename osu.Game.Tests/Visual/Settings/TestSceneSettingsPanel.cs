@@ -21,6 +21,7 @@ using osu.Game.Overlays;
 using osu.Game.Overlays.Settings;
 using osu.Game.Overlays.Settings.Sections;
 using osu.Game.Overlays.Settings.Sections.Audio;
+using osu.Game.Overlays.Settings.Sections.Graphics;
 using osu.Game.Overlays.Settings.Sections.Input;
 using osuTK.Input;
 
@@ -53,7 +54,7 @@ namespace osu.Game.Tests.Visual.Settings
         private double maximumUpdateGapAtMs;
         private int sectionsMountedAtMaximumUpdateGap;
         private int subsectionsLoadedAtMaximumUpdateGap;
-        private int weatherItemsLoadedAtMaximumUpdateGap;
+        private int atmosphereItemsLoadedAtMaximumUpdateGap;
         private TimeSpan lastGcPauseDuration;
         private double maximumGcPauseBetweenUpdatesMs;
 
@@ -94,8 +95,9 @@ namespace osu.Game.Tests.Visual.Settings
                     sectionsMountedAtMaximumUpdateGap = settings.SectionsContainer.Count;
                     EzGameSection ezGameSection = settings.SectionsContainer.ChildrenOfType<EzGameSection>().FirstOrDefault();
                     subsectionsLoadedAtMaximumUpdateGap = ezGameSection?.ChildrenOfType<SettingsSubsection>().Count(section => section.IsLoaded) ?? 0;
-                    EzWeatherSettings weatherSettings = ezGameSection?.ChildrenOfType<EzWeatherSettings>().FirstOrDefault();
-                    weatherItemsLoadedAtMaximumUpdateGap = weatherSettings?.ChildrenOfType<SettingsItemV2>().Count() ?? 0;
+                    UserInterfaceSection userInterfaceSection = settings.SectionsContainer.ChildrenOfType<UserInterfaceSection>().FirstOrDefault();
+                    EzAtmosphereSettings atmosphereSettings = userInterfaceSection?.ChildrenOfType<EzAtmosphereSettings>().FirstOrDefault();
+                    atmosphereItemsLoadedAtMaximumUpdateGap = atmosphereSettings?.ChildrenOfType<SettingsItemV2>().Count() ?? 0;
                 }
 
                 TimeSpan gcPauseDuration = GC.GetTotalPauseDuration();
@@ -145,7 +147,7 @@ namespace osu.Game.Tests.Visual.Settings
                 maximumUpdateGapAtMs,
                 sectionsMountedAtMaximumUpdateGap,
                 subsectionsLoadedAtMaximumUpdateGap,
-                weatherItemsLoadedAtMaximumUpdateGap));
+                atmosphereItemsLoadedAtMaximumUpdateGap));
         }
 
         [Test]
@@ -159,6 +161,7 @@ namespace osu.Game.Tests.Visual.Settings
         [Test]
         public void TestFilteringGroupedSettings()
         {
+            AddStep("show settings", () => settings.Show());
             AddStep("reset mouse", () => InputManager.MoveMouseTo(settings));
 
             AddUntilStep("wait for items to load", () => settings.SectionsContainer.ChildrenOfType<IFilterable>().Any());
@@ -218,17 +221,41 @@ namespace osu.Game.Tests.Visual.Settings
         }
 
         [Test]
-        public void TestFilterMatchesWeatherItemsMountedAfterOpen()
+        public void TestFilterMatchesTextureResamplingSetting()
+        {
+            AddStep("show settings", () => settings.Show());
+            AddStep("reset mouse", () => InputManager.MoveMouseTo(settings));
+            AddUntilStep("all settings are mounted for search", settingsMenuIsComplete);
+            AddStep("search texture resampling", () => settings.SectionsContainer.ChildrenOfType<SettingsSearchTextBox>().First().Current.Value = "lanczos");
+            AddUntilStep("search result section becomes current", () => settings.CurrentSection.Value?.MatchingFilter == true);
+            AddAssert("texture resampling setting remains visible", () => settings.SectionsContainer
+                                                                                  .ChildrenOfType<RendererSettings>()
+                                                                                  .SelectMany(renderer => renderer.ChildrenOfType<SettingsItemV2>())
+                                                                                  .Any(item => item.IsPresent
+                                                                                               && item.MatchingFilter
+                                                                                               && item.FilterTerms.Any(term =>
+                                                                                                   term.ToString().Contains("lanczos", StringComparison.OrdinalIgnoreCase))));
+            AddAssert("non-matching renderer settings are hidden", () => settings.SectionsContainer
+                                                                                 .ChildrenOfType<RendererSettings>()
+                                                                                 .SelectMany(renderer => renderer.ChildrenOfType<SettingsItemV2>())
+                                                                                 .Where(item => item.FilterTerms.All(term =>
+                                                                                     !term.ToString().Contains("lanczos", StringComparison.OrdinalIgnoreCase)))
+                                                                                 .All(item => !item.IsPresent && !item.MatchingFilter));
+        }
+
+        [Test]
+        public void TestFilterMatchesAtmosphereItemsMountedAfterOpen()
         {
             AddStep("show settings", () => settings.Show());
             AddStep("reset mouse", () => InputManager.MoveMouseTo(settings));
             AddUntilStep("settings shell ready", () => settings.AreSectionsReadyForDisplay);
-            AddStep("search deferred weather controls", () => settings.SectionsContainer.ChildrenOfType<SettingsSearchTextBox>().First().Current.Value = "playfield");
-            AddUntilStep("weather control is mounted and matched", () => settings.SectionsContainer
-                                                                              .ChildrenOfType<EzWeatherSettings>()
-                                                                              .SelectMany(weather => weather.ChildrenOfType<SettingsItemV2>())
-                                                                              .Any(item => item.IsPresent
-                                                                                            && item.FilterTerms.Any(term => term.ToString().Contains("playfield", StringComparison.OrdinalIgnoreCase))));
+            AddStep("search deferred atmosphere controls", () => settings.SectionsContainer.ChildrenOfType<SettingsSearchTextBox>().First().Current.Value = "playfield");
+            AddUntilStep("atmosphere control is mounted and matched", () => settings.SectionsContainer
+                                                                                    .ChildrenOfType<EzAtmosphereSettings>()
+                                                                                    .SelectMany(atmosphere => atmosphere.ChildrenOfType<SettingsItemV2>())
+                                                                                    .Any(item => item.IsPresent
+                                                                                                 && item.FilterTerms.Any(term =>
+                                                                                                     term.ToString().Contains("playfield", StringComparison.OrdinalIgnoreCase))));
         }
 
         [Test]
@@ -261,8 +288,8 @@ namespace osu.Game.Tests.Visual.Settings
                 settings.ChildrenOfType<SidebarIconButton>().Single(button => button.Section == target).TriggerClick();
             });
             AddUntilStep("audio device setting loaded", () => target.ChildrenOfType<AudioDevicesSettings>()
-                                                                  .SelectMany(section => section.ChildrenOfType<SettingsItemV2>())
-                                                                  .Any(item => item.IsLoaded));
+                                                                    .SelectMany(section => section.ChildrenOfType<SettingsItemV2>())
+                                                                    .Any(item => item.IsLoaded));
         }
 
         [Test]
@@ -427,8 +454,8 @@ namespace osu.Game.Tests.Visual.Settings
             });
 
             AddUntilStep($"{name} is visible and updated", () => targetSection == null
-                                                                   || navigationUpdateFrameCount >= frameBeforeNavigation + 2
-                                                                   && sectionIsVisible(targetSection));
+                                                                 || navigationUpdateFrameCount >= frameBeforeNavigation + 2
+                                                                 && sectionIsVisible(targetSection));
         }
 
         [Test]
@@ -560,7 +587,7 @@ namespace osu.Game.Tests.Visual.Settings
             maximumUpdateGapAtMs = 0;
             sectionsMountedAtMaximumUpdateGap = 0;
             subsectionsLoadedAtMaximumUpdateGap = 0;
-            weatherItemsLoadedAtMaximumUpdateGap = 0;
+            atmosphereItemsLoadedAtMaximumUpdateGap = 0;
             maximumUpdateFrameMs = 0;
         }
 
@@ -574,8 +601,9 @@ namespace osu.Game.Tests.Visual.Settings
             SettingsSection[] sections = settings.SectionsContainer.ChildrenOfType<SettingsSection>().ToArray();
             SidebarIconButton[] buttons = settings.ChildrenOfType<SidebarIconButton>().ToArray();
             EzGameSection ezGameSection = sections.OfType<EzGameSection>().SingleOrDefault();
+            UserInterfaceSection userInterfaceSection = sections.OfType<UserInterfaceSection>().SingleOrDefault();
 
-            if (ezGameSection == null || !settings.AreSectionsReadyForDisplay || !settings.AreAllSectionsMounted)
+            if (ezGameSection == null || userInterfaceSection == null || !settings.AreSectionsReadyForDisplay || !settings.AreAllSectionsMounted)
                 return false;
 
             SettingsSubsection[] subsections = sections.SelectMany(section => section.ChildrenOfType<SettingsSubsection>()).ToArray();
@@ -587,18 +615,19 @@ namespace osu.Game.Tests.Visual.Settings
             int unloadedSettingsItems = settingsItems.Count(item => !item.IsLoaded);
             int unloadedDrawables = sections.SelectMany(section => section.ChildrenOfType<Drawable>()).Count(drawable => !drawable.IsLoaded);
             int ezSubsections = ezGameSection.ChildrenOfType<SettingsSubsection>().Count();
-            EzWeatherSettings weatherSettings = ezGameSection.ChildrenOfType<EzWeatherSettings>().SingleOrDefault();
-            int weatherItems = weatherSettings?.ChildrenOfType<SettingsItemV2>().Count() ?? 0;
+            IReadOnlyList<SettingsSubsection> uiSubsections = userInterfaceSection.IndexedSubsections;
+            EzAtmosphereSettings atmosphereSettings = uiSubsections.OfType<EzAtmosphereSettings>().SingleOrDefault();
+            int atmosphereItems = atmosphereSettings?.ChildrenOfType<SettingsItemV2>().Count() ?? 0;
             bool sectionOrderMatchesSidebar = sections.SequenceEqual(buttons.Select(button => button.Section));
 
-            if (weatherItems != 33)
+            if (atmosphereItems != 82 || uiSubsections.Count != 7)
                 return false;
 
-            TestContext.Progress.WriteLine($"[SETTINGS-COMPLETE] sections={sections.Length}/expected:{11 + optionalSections} unloadedSections={unloadedSections} "
+            TestContext.Progress.WriteLine($"[SETTINGS-COMPLETE] sections={sections.Length}/expected:{12 + optionalSections} unloadedSections={unloadedSections} "
                                            + $"buttons={buttons.Length} subsections={subsections.Length} noItems={subsectionsWithNoItems} settingRows={settingsItems.Length} unreadyRows={unreadySettingsItems} "
                                            + $"unloadedRows={unloadedSettingsItems} unloadedDrawables={unloadedDrawables} "
-                                           + $"ezSubsections={ezSubsections}/11 weatherItems={weatherItems}/33 order={sectionOrderMatchesSidebar}");
-            return sections.Length == 11 + optionalSections
+                                           + $"ezSubsections={ezSubsections}/8 uiSubsections={uiSubsections.Count}/7 atmosphereItems={atmosphereItems}/82 order={sectionOrderMatchesSidebar}");
+            return sections.Length == 12 + optionalSections
                    && buttons.Length == sections.Length
                    && sections.All(section => section.ChildrenOfType<IFilterable>().Any())
                    && subsections.All(subsection => subsection.LoadState >= LoadState.Ready || !subsection.IsPresent)
@@ -606,8 +635,8 @@ namespace osu.Game.Tests.Visual.Settings
                    && subsectionsWithNoItems == 0
                    && settingsItems.Length >= 240
                    && unreadySettingsItems == 0
-                   && ezSubsections == 11
-                   && weatherItems == 33
+                   && ezSubsections == 8
+                   && uiSubsections.Count == 7
                    && sectionOrderMatchesSidebar;
         }
 
@@ -626,7 +655,7 @@ namespace osu.Game.Tests.Visual.Settings
                 + $"frames={measurement.Frames} allocated={measurement.AllocatedBytes / 1024.0:F1}KB "
                 + $"gc={measurement.Gen0}/{measurement.Gen1}/{measurement.Gen2} gcPause={measurement.GcPauseMilliseconds:F1}ms maxGcPause={measurement.MaximumGcPauseBetweenUpdatesMs:F1}ms "
                 + $"maxUpdate={measurement.MaximumUpdateFrameMs:F1}ms@{measurement.MaximumUpdateGapAtMs:F1}ms sections={measurement.SectionsMountedAtMaximumUpdateGap} "
-                + $"ezSubsections={measurement.SubsectionsLoadedAtMaximumUpdateGap} weatherItems={measurement.WeatherItemsLoadedAtMaximumUpdateGap}");
+                + $"ezSubsections={measurement.SubsectionsLoadedAtMaximumUpdateGap} atmosphereItems={measurement.AtmosphereItemsLoadedAtMaximumUpdateGap}");
         }
 
         private readonly record struct SettingsOpenMeasurement(
@@ -644,7 +673,7 @@ namespace osu.Game.Tests.Visual.Settings
             double MaximumUpdateGapAtMs,
             int SectionsMountedAtMaximumUpdateGap,
             int SubsectionsLoadedAtMaximumUpdateGap,
-            int WeatherItemsLoadedAtMaximumUpdateGap);
+            int AtmosphereItemsLoadedAtMaximumUpdateGap);
 
         [BackgroundDependencyLoader]
         private void load()

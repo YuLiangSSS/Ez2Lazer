@@ -69,6 +69,55 @@ namespace osu.Game.Tests.Visual.UserInterface
         }
 
         [Test]
+        public void TestLeftAndRightFooterButtonsAlignOnScreen()
+        {
+            AddStep("push screen", () => LoadScreen(new TestScreen
+            {
+                FooterContent =
+                {
+                    Value = ScreenFooterContent.Argon(
+                        leftButtons: () => new[]
+                        {
+                            new ScreenFooterButton { Text = "Button 1", Action = () => { } },
+                        },
+                        rightButtons: () => new[]
+                        {
+                            new ShearedButton
+                            {
+                                Text = "Main action 1",
+                                Width = 150,
+                                LighterColour = colours.Green1,
+                                DarkerColour = colours.Green3,
+                                Action = () => { }
+                            },
+                        }
+                    ),
+                },
+            }));
+            AddUntilStep("footer buttons sit flush with the footer bar", () =>
+            {
+                var left = ScreenFooter.ChildrenOfType<ScreenFooterButton>().FirstOrDefault(b => b is not ScreenBackButton);
+                var right = ScreenFooter.ChildrenOfType<ShearedButton>().FirstOrDefault();
+
+                if (left?.IsLoaded != true || right?.IsLoaded != true || !ScreenFooter.BackButton.IsLoaded)
+                    return false;
+
+                return footerButtonsFlushWithFooterBar(ScreenFooter, left, ScreenFooter.BackButton, right);
+            });
+            AddUntilStep("left and right footer buttons align on screen", () =>
+            {
+                var left = ScreenFooter.ChildrenOfType<ScreenFooterButton>().FirstOrDefault(b => b is not ScreenBackButton);
+                var right = ScreenFooter.ChildrenOfType<ShearedButton>().FirstOrDefault();
+
+                if (left?.IsLoaded != true || right?.IsLoaded != true || !ScreenFooter.BackButton.IsLoaded)
+                    return false;
+
+                return footerButtonsAlignOnScreen(left, ScreenFooter.BackButton, right, ScalingContainer)
+                       && footerButtonsFlushWithFooterBar(ScreenFooter, left, ScreenFooter.BackButton, right);
+            });
+        }
+
+        [Test]
         public void TestButtonsOut()
         {
             AddStep("push empty screen", () => LoadScreen(new TestScreen()));
@@ -106,6 +155,25 @@ namespace osu.Game.Tests.Visual.UserInterface
                 },
             }));
             AddStep("exit screen", () => Stack.Exit());
+        }
+
+        [TestCase(true)]
+        [TestCase(false)]
+        public void TestBackButton(bool allowed)
+        {
+            TestScreen screen = null!;
+
+            AddStep("push empty screen", () => LoadScreen(new TestScreen()));
+            AddStep("push screen", () => LoadScreen(screen = new TestScreen
+            {
+                FooterContent =
+                {
+                    Value = ScreenFooterContent.Argon(allowBackButton: allowed),
+                },
+            }));
+
+            AddUntilStep("wait until screen is loaded", () => screen.IsCurrentScreen(), () => Is.True);
+            AddUntilStep($"check back button is {(allowed ? "enabled" : "disabled")}", () => ScreenFooter.BackButton.Enabled.Value, () => Is.EqualTo(allowed));
         }
 
         [Test]
@@ -453,10 +521,10 @@ namespace osu.Game.Tests.Visual.UserInterface
             AddAssert("other buttons hidden", () => contentButtons().Skip(1).All(b => b.Child.Parent!.Y > 0));
             AddStep("save overlay content position", () => overlayContentX = ScreenFooter.ChildrenOfType<TestShearedOverlayContainer.TestFooterContent>().First().Parent!.Parent!.X);
 
-            AddStep("resize active button", () => contentButtons().First().ResizeWidthTo(initial_width + width_increase, 300, Easing.OutQuint));
+            AddStep("resize active button", () => ScreenFooter.ChildrenOfType<ScreenFooterButton>().First().ResizeWidthTo(initial_width + width_increase, 300, Easing.OutQuint));
             AddUntilStep("overlay content moved", () => ScreenFooter.ChildrenOfType<TestShearedOverlayContainer.TestFooterContent>().First().Parent!.Parent!.X,
                 () => Is.EqualTo(overlayContentX + width_increase).Within(0.001));
-            AddStep("resize active button back", () => contentButtons().First().ResizeWidthTo(initial_width, 300, Easing.OutQuint));
+            AddStep("resize active button back", () => this.ChildrenOfType<ScreenFooterButton>().First().ResizeWidthTo(initial_width, 300, Easing.OutQuint));
             AddUntilStep("overlay content moved back", () => ScreenFooter.ChildrenOfType<TestShearedOverlayContainer.TestFooterContent>().First().Parent!.Parent!.X,
                 () => Is.EqualTo(overlayContentX).Within(0.001));
 
@@ -503,6 +571,26 @@ namespace osu.Game.Tests.Visual.UserInterface
         private IEnumerable<ScreenFooterButton> contentButtons() =>
             ScreenFooter.ChildrenOfType<ScreenFooterButton>().Where(b => b is not ScreenBackButton);
 
+        /// <summary>
+        /// This test is meant to catch a specific edge case where the footer content
+        /// is initially set in the constructor, and then set again sometime before
+        /// or during <see cref="Drawable.LoadComplete"/> (e.g. when the content depends
+        /// on something that gets initialized during load, but we still need to show
+        /// an empty footer before this happens).
+        /// There have been a bug where the second content would appear twice in the footer
+        /// for a brief amount of time.
+        /// </summary>
+        [Test]
+        public void TestScreenChangingContentTwoTimesDuringLoad()
+        {
+            TestScreenWithTwoContentChanges screen = null!;
+
+            AddStep("push screen", () => LoadScreen(screen = new TestScreenWithTwoContentChanges()));
+            AddUntilStep("wait until screen is loaded", () => screen.IsCurrentScreen(), () => Is.True);
+
+            AddAssert("only one button was seen in the footer", () => screen.MaxButtonsSeen, () => Is.EqualTo(1));
+        }
+
         private void contentHidden()
         {
             AddUntilStep("content hidden from footer", () => ScreenFooter.ChildrenOfType<TestShearedOverlayContainer.TestFooterContent>().SingleOrDefault()?.IsPresent != true);
@@ -511,6 +599,54 @@ namespace osu.Game.Tests.Visual.UserInterface
         private void contentDisplayed()
         {
             AddUntilStep("content displayed in footer", () => ScreenFooter.ChildrenOfType<TestShearedOverlayContainer.TestFooterContent>().Single().IsPresent);
+        }
+
+        private static bool footerButtonsAlignOnScreen(Drawable left, Drawable back, Drawable right, Drawable viewport)
+        {
+            var leftQuad = left.ScreenSpaceDrawQuad.AABBFloat;
+            var backQuad = back.ScreenSpaceDrawQuad.AABBFloat;
+            var rightQuad = right.ScreenSpaceDrawQuad.AABBFloat;
+            var viewportQuad = viewport.ScreenSpaceDrawQuad.AABBFloat;
+
+            const float tolerance = 0.5f;
+
+            bool aligned = Math.Abs(leftQuad.Top - rightQuad.Top) <= tolerance
+                           && Math.Abs(leftQuad.Bottom - rightQuad.Bottom) <= tolerance
+                           && Math.Abs(leftQuad.Height - rightQuad.Height) <= tolerance
+                           && Math.Abs(leftQuad.Top - backQuad.Top) <= tolerance
+                           && Math.Abs(leftQuad.Bottom - backQuad.Bottom) <= tolerance
+                           && Math.Abs(leftQuad.Height - backQuad.Height) <= tolerance
+                           && Math.Abs(leftQuad.Height - ScreenFooter.HEIGHT) <= tolerance;
+
+            bool onScreen = leftQuad.Top + tolerance >= viewportQuad.Top
+                            && leftQuad.Bottom <= viewportQuad.Bottom + tolerance
+                            && rightQuad.Top + tolerance >= viewportQuad.Top
+                            && rightQuad.Bottom <= viewportQuad.Bottom + tolerance
+                            && backQuad.Top + tolerance >= viewportQuad.Top
+                            && backQuad.Bottom <= viewportQuad.Bottom + tolerance;
+
+            return aligned && onScreen;
+        }
+
+        private static bool footerButtonsFlushWithFooterBar(ScreenFooter footer, params Drawable[] buttons)
+        {
+            var footerQuad = footer.ScreenSpaceDrawQuad.AABBFloat;
+            const float tolerance = 0.5f;
+
+            if (Math.Abs(footerQuad.Height - ScreenFooter.HEIGHT) > tolerance)
+                return false;
+
+            foreach (var button in buttons)
+            {
+                var buttonQuad = button.ScreenSpaceDrawQuad.AABBFloat;
+
+                if (Math.Abs(buttonQuad.Top - footerQuad.Top) > tolerance
+                    || Math.Abs(buttonQuad.Bottom - footerQuad.Bottom) > tolerance
+                    || Math.Abs(buttonQuad.Height - ScreenFooter.HEIGHT) > tolerance)
+                    return false;
+            }
+
+            return true;
         }
 
         private partial class TestScreen : OsuScreen
@@ -551,6 +687,41 @@ namespace osu.Game.Tests.Visual.UserInterface
                 base.Dispose(isDisposing);
                 overlayRegistration?.Dispose();
                 secondOverlayRegistration?.Dispose();
+            }
+        }
+
+        /// <remarks>
+        /// Specific to <see cref="TestScreenChangingContentTwoTimesDuringLoad"/>.
+        /// </remarks>
+        private partial class TestScreenWithTwoContentChanges : TestScreen
+        {
+            public int MaxButtonsSeen { get; private set; }
+
+            public TestScreenWithTwoContentChanges()
+            {
+                FooterContent.Value = ScreenFooterContent.Argon(() =>
+                [
+                    new ScreenFooterButton { Text = "First", Action = () => { } }
+                ]);
+            }
+
+            [BackgroundDependencyLoader]
+            private void load()
+            {
+                FooterContent.Value = ScreenFooterContent.Argon(() =>
+                [
+                    new ScreenFooterButton { Text = "Second", Action = () => { } }
+                ]);
+            }
+
+            protected override void Update()
+            {
+                base.Update();
+
+                // This is kinda ugly, but I would rather this be contained in the
+                // test screen rather than pulled out to the test scene, and thus
+                // running all the time.
+                MaxButtonsSeen = Math.Max(MaxButtonsSeen, Footer.ChildrenOfType<ScreenFooterButton>().Count(b => b is not ScreenBackButton));
             }
         }
 

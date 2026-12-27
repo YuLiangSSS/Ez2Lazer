@@ -13,12 +13,16 @@ using osu.Framework.Graphics.Containers;
 using osu.Framework.Graphics.Shapes;
 using osu.Framework.Graphics.Sprites;
 using osu.Framework.Graphics.Textures;
+using osu.Framework.IO.Stores;
 using osu.Framework.Localisation;
+using osu.Framework.Text;
 using osu.Game.Beatmaps;
 using osu.Game.Configuration;
 using osu.Game.Database;
+using osu.Game.EzOsuGame.HUD.Results;
 using osu.Game.Extensions;
 using osu.Game.Graphics;
+using osu.Game.Graphics.Containers;
 using osu.Game.Graphics.Sprites;
 using osu.Game.Graphics.UserInterface;
 using osu.Game.Localisation;
@@ -31,11 +35,15 @@ using osu.Game.Scoring.Legacy;
 using osu.Game.Skinning;
 using osuTK;
 using Realms;
+using SkinEditorComponent = osu.Game.Overlays.SkinEditor.SkinEditor;
 
 namespace osu.Game.Screens.RankingV2.Argon
 {
     public partial class ArgonTotalScorePanel : CompositeDrawable, ISerialisableDrawable, IAnimatableSkinnable
     {
+        [SettingSource(typeof(SkinnableComponentStrings), nameof(SkinnableComponentStrings.TextAnimation), nameof(SkinnableComponentStrings.TextAnimationDescription))]
+        public BindableBool AnimateOnHighScore { get; } = new BindableBool(true);
+
         public static readonly ColourInfo TEXT_GRADIENT = ColourInfo.GradientVertical(Colour4.White, Colour4.FromHex(@"B2E5FE"));
 
         public static readonly ColourInfo PERFECT_GRADIENT = new ColourInfo
@@ -61,14 +69,30 @@ namespace osu.Game.Screens.RankingV2.Argon
         [Resolved]
         private IAPIProvider api { get; set; } = null!;
 
+        [Resolved(CanBeNull = true)]
+        private EzResultsEnvironmentAnalysis? environmentAnalysis { get; set; }
+
+        [Resolved(CanBeNull = true)]
+        private EzResultsV2PreviewState? previewState { get; set; }
+
+        [Resolved(CanBeNull = true)]
+        private SkinEditorComponent? skinEditor { get; set; }
+
+        private EzResultsDisplayScoreBinder? displayScoreBinder;
+
         private Bindable<ScoringMode> scoringMode { get; } = new Bindable<ScoringMode>();
+
+        public ArgonTotalScorePanel()
+        {
+            // default size specifications must reside in constructor specifically so that users can customise them
+            // putting them in BDL will lead to user values getting overridden by defaults
+            Width = ArgonBeatmapInfoPanel.WIDTH * 1.3f;
+            Height = 115;
+        }
 
         [BackgroundDependencyLoader]
         private void load(OverlayColourProvider colourProvider, TextureStore textures, OsuConfigManager configManager)
         {
-            Width = ArgonBeatmapInfoPanel.WIDTH * 1.3f;
-            Height = 115;
-
             InternalChildren =
             [
                 scoreContainer = new Container
@@ -167,20 +191,37 @@ namespace osu.Game.Screens.RankingV2.Argon
         {
             base.LoadComplete();
 
+            displayScoreBinder = new EzResultsDisplayScoreBinder(environmentAnalysis, previewState, () => Schedule(updateState));
+
             score.BindValueChanged(_ => updateState());
             scoringMode.BindValueChanged(_ => updateState(), true);
+
+            AnimateOnHighScore.BindValueChanged(animate => totalScoreText.PlayAnimation = animate.NewValue, true);
         }
+
+        protected override void Dispose(bool isDisposing)
+        {
+            if (isDisposing)
+                displayScoreBinder?.Dispose();
+
+            base.Dispose(isDisposing);
+        }
+
+        private IScoreInfo displayedScore()
+            => EzResultsDisplayScore.Resolve(score.Value, environmentAnalysis, previewState, skinEditor);
 
         private void updateState()
         {
+            var current = displayedScore();
+
             // keep the size of the total score text manageable when classic scoring mode is enabled
             // 7 digits is the assumed maximum for standardised - scale any longer score totals proportionally
-            long displayScore = score.Value.GetDisplayScore(scoringMode.Value);
+            long displayScore = current.GetDisplayScore(scoringMode.Value);
             int scoreDigits = (int)Math.Ceiling(Math.Log10(displayScore));
             totalScoreText.SetCountWithoutRolling(displayScore);
             totalScoreText.Scale = new Vector2(7f / Math.Max(7, scoreDigits));
 
-            perfectIndicator.Alpha = score.Value.IsPerfect() ? 1 : 0;
+            perfectIndicator.Alpha = current.IsPerfect() ? 1 : 0;
             personalBestIndicator.Alpha = isScorePersonalBest(score.Value) ? 1 : 0;
         }
 
@@ -211,7 +252,7 @@ namespace osu.Game.Screens.RankingV2.Argon
 
         #region IAnimatableSkinnable
 
-        [SettingSource(typeof(SkinnableComponentStrings), nameof(SkinnableComponentStrings.AnimationSequence))]
+        [SettingSource(typeof(SkinnableComponentStrings), nameof(SkinnableComponentStrings.ScreenAnimationGroup), nameof(SkinnableComponentStrings.ScreenAnimationGroupDescription))]
         public BindableInt GroupNumber { get; } = new BindableInt(2)
         {
             MinValue = 0,
@@ -229,7 +270,7 @@ namespace osu.Game.Screens.RankingV2.Argon
             scoreContainer.FadeOut()
                           .MoveToOffset(new Vector2(-50, 0));
 
-            double latestTransformEndTime = startTime;
+            double latestTransformEndTime = startTime - ArgonScoreRankDisplay.TRANSITION_OVERLAP;
 
             using (BeginAbsoluteSequence(latestTransformEndTime))
             {
@@ -237,14 +278,13 @@ namespace osu.Game.Screens.RankingV2.Argon
                               .MoveToOffset(new Vector2(50, 0), transition_duration, Easing.OutQuint);
                 totalScoreText.ResetCount();
 
-                using (BeginDelayedSequence(ArgonScoreRankDisplay.SWOOSH_PRE_DELAY))
-                {
-                    totalScoreText.Current.Value = score.Value.GetDisplayScore(scoringMode.Value);
-                    latestTransformEndTime = totalScoreText.LatestTransformEndTime;
-                }
+                totalScoreText.Current.Value = displayedScore().GetDisplayScore(scoringMode.Value);
+                latestTransformEndTime = totalScoreText.LatestTransformEndTime;
             }
 
-            if (score.Value.MaxCombo == score.Value.GetMaximumAchievableCombo())
+            var current = displayedScore();
+
+            if (current.MaxCombo == current.GetMaximumAchievableCombo())
             {
                 perfectIndicator.FadeOut()
                                 .ScaleTo(new Vector2(0.7f));
@@ -370,6 +410,8 @@ namespace osu.Game.Screens.RankingV2.Argon
 
         public partial class TotalScoreCounter : RollingCounter<long>
         {
+            public bool PlayAnimation { get; set; } = true;
+
             public const double ROLLING_DURATION = 3000;
             public const Easing ROLLING_EASING = Easing.OutPow10;
 
@@ -377,20 +419,208 @@ namespace osu.Game.Screens.RankingV2.Argon
 
             protected override Easing RollingEasing => ROLLING_EASING;
 
+            private JumpingSpriteText jumpingText = null!;
+
             protected override IHasText CreateText()
             {
-                return new OsuSpriteText
+                return jumpingText = new JumpingSpriteText
                 {
                     Anchor = Anchor.CentreRight,
                     Origin = Anchor.CentreRight,
-                    Font = OsuFont.TitleAlternate.With(size: 120, weight: FontWeight.Light, fixedWidth: true),
-                    Spacing = new Vector2(-5),
                     Colour = TEXT_GRADIENT,
                     Margin = new MarginPadding { Bottom = 15, },
                 };
             }
 
-            protected override LocalisableString FormatCount(long count) => count.ToString(@"N0");
+            protected override void Update()
+            {
+                base.Update();
+
+                // Arbitrary cutoff. Maybe should be grade based? But I think this is fine.
+                // It's nice to have different flair be specific to the stat it's attached to.
+                jumpingText.Jumping = PlayAnimation && Current.Value == DisplayedCount && Current.Value > 800_000;
+            }
+
+            public partial class JumpingSpriteText : CompositeDrawable, IHasText
+            {
+                public bool Jumping { get; set; }
+
+                private readonly Container<ScoreSpriteText> flow;
+
+                private LocalisableString text;
+                private ILocalisedBindableString? bindableText;
+
+                private readonly BeatSyncedContainer beatSync;
+
+                private double lastJump;
+
+                [Resolved]
+                private LocalisationManager localisationManager { get; set; } = null!;
+
+                [Resolved]
+                private FontStore fonts { get; set; } = null!;
+
+                private const double jump_spacing = 1400;
+                private const double early_activation = 50;
+
+                public LocalisableString Text
+                {
+                    get => text;
+                    set
+                    {
+                        text = value;
+                        Scheduler.AddOnce(updateText);
+                    }
+                }
+
+                public JumpingSpriteText()
+                {
+                    AutoSizeAxes = Axes.Both;
+
+                    InternalChildren = new Drawable[]
+                    {
+                        flow = new Container<ScoreSpriteText>
+                        {
+                            AutoSizeAxes = Axes.X,
+                            Height = 120,
+                        },
+                        beatSync = new BeatSyncedContainer
+                        {
+                            EarlyActivationMilliseconds = early_activation,
+                            MinimumBeatLength = jump_spacing,
+                        }
+                    };
+                }
+
+                protected override void LoadComplete()
+                {
+                    base.LoadComplete();
+
+                    beatSync.NewBeat += onNewBeat;
+
+                    // Don't start jumping immediately after displaying.
+                    lastJump = Time.Current;
+                }
+
+                private void updateText()
+                {
+                    bindableText?.UnbindAll();
+                    bindableText = localisationManager.GetLocalisedBindableString(text);
+                    bindableText.BindValueChanged(t =>
+                    {
+                        FontUsage font = scoreFont;
+
+                        if (t.NewValue.Length == flow.Count)
+                        {
+                            // Reuse sprites, but recompute X because digit cells and commas use different advances.
+                            for (int i = 0; i < t.NewValue.Length; i++)
+                                flow[i].Text = t.NewValue[i].ToString();
+                        }
+                        else
+                        {
+                            flow.Clear();
+
+                            foreach (char s in t.NewValue)
+                            {
+                                flow.Add(new ScoreSpriteText
+                                {
+                                    Text = s.ToString(),
+                                    Font = font,
+                                });
+                            }
+                        }
+
+                        layoutCharacters(t.NewValue, font);
+                    }, true);
+                }
+
+                private static FontUsage scoreFont => OsuFont.GetFont(Typeface.Numeric, size: 120, weight: FontWeight.Light, fixedWidth: true);
+
+                private void layoutCharacters(string value, FontUsage font)
+                {
+                    float xPos = 0;
+
+                    for (int i = 0; i < value.Length; i++)
+                    {
+                        flow[i].X = xPos;
+                        xPos += getAdvance(value[i], font);
+                    }
+
+                    // AutoSizeAxes.X follows child extents after X is rewritten.
+                    flow.Invalidate(Invalidation.RequiredParentSizeToFit);
+                }
+
+                private float getAdvance(char character, FontUsage font)
+                {
+                    const float fallback_digit_advance = 68;
+                    const float fallback_comma_advance = 30;
+
+                    if (character >= '0' && character <= '9')
+                    {
+                        // Draw cells stay on '0', but Harmony '4' is wider than '0', so advance uses the widest digit.
+                        return getDigitAdvance(font, fallback_digit_advance);
+                    }
+
+                    ITexturedCharacterGlyph? glyph = lookupGlyph(font, character);
+                    return (glyph?.XAdvance ?? fallback_comma_advance / font.Size) * font.Size;
+                }
+
+                private float getDigitAdvance(FontUsage font, float fallbackAdvance)
+                {
+                    float maxWidth = 0;
+
+                    for (char digit = '0'; digit <= '9'; digit++)
+                    {
+                        ITexturedCharacterGlyph? glyph = lookupGlyph(font, digit);
+                        if (glyph != null)
+                            maxWidth = Math.Max(maxWidth, glyph.Width);
+                    }
+
+                    return (maxWidth > 0 ? maxWidth : fallbackAdvance / font.Size) * font.Size;
+                }
+
+                private ITexturedCharacterGlyph? lookupGlyph(FontUsage font, char character)
+                {
+                    if (fonts == null)
+                        return null;
+
+                    return fonts.Get(font.FontName, character) ?? fonts.Get(font.FontNameNoFamily, character);
+                }
+
+                private void onNewBeat()
+                {
+                    double now = Time.Current;
+
+                    // Apply debounce here because `BeatSyncedContainer` may fire too often on beatmaps with many manual timing points.
+                    if (Jumping && now - lastJump > jump_spacing - early_activation)
+                    {
+                        lastJump = now;
+                        jump();
+                    }
+                }
+
+                private void jump()
+                {
+                    for (int i = 0; i < flow.Count; i++)
+                    {
+                        flow[i]
+                            .Delay(i * 40)
+                            .MoveToY(-20, 200, Easing.OutSine)
+                            .Then()
+                            .MoveToY(0, 200, Easing.InSine);
+                    }
+                }
+
+                private partial class ScoreSpriteText : OsuSpriteText
+                {
+                    public const char FIXED_WIDTH_REFERENCE = '0';
+
+                    // HarmonyOS Sans SC 'm' is much wider than tabular digits, so score cells follow '0'.
+                    protected override char FixedWidthReferenceCharacter => FIXED_WIDTH_REFERENCE;
+                }
+            }
+
+            protected override LocalisableString FormatCount(long count) => count.ToLocalisableString(@"N0");
         }
     }
 }

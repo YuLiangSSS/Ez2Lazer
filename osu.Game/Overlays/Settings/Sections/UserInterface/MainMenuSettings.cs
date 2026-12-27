@@ -72,6 +72,15 @@ namespace osu.Game.Overlays.Settings.Sections.UserInterface
                 }),
                 new SettingsItemV2(new FormCheckBox
                 {
+                    Caption = EzSettingsStrings.HIDE_MAIN_MENU_ONLINE_BANNER,
+                    HintText = EzSettingsStrings.HIDE_MAIN_MENU_ONLINE_BANNER_TOOLTIP,
+                    Current = ezConfig.GetBindable<bool>(Ez2Setting.HideMainMenuOnlineBanner),
+                })
+                {
+                    Keywords = new[] { "main menu", "banner", "news", "advertisement", "ui" }
+                },
+                new SettingsItemV2(new FormCheckBox
+                {
                     Caption = UserInterfaceStrings.InterfaceVoices,
                     Current = config.GetBindable<bool>(OsuSetting.MenuVoice)
                 })
@@ -134,8 +143,18 @@ namespace osu.Game.Overlays.Settings.Sections.UserInterface
                 new SettingsItemV2(new FormEnumDropdown<SeasonalBackgroundMode>
                 {
                     Caption = UserInterfaceStrings.SeasonalBackgrounds,
+                    HintText = UserInterfaceStrings.SeasonalBackgroundsDescription,
                     Current = config.GetBindable<SeasonalBackgroundMode>(OsuSetting.SeasonalBackgroundMode),
+                }),
+                new SettingsItemV2(new FormCheckBox
+                {
+                    Caption = UserInterfaceStrings.FestiveTheming,
+                    HintText = UserInterfaceStrings.FestiveThemingDescription,
+                    Current = config.GetBindable<bool>(OsuSetting.FestiveTheming)
                 })
+                {
+                    Keywords = new[] { "christmas", "xmas" },
+                },
             };
         }
 

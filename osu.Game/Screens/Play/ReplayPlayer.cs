@@ -13,6 +13,7 @@ using osu.Framework.Screens;
 using osu.Game.Beatmaps;
 using osu.Game.Configuration;
 using osu.Game.EzOsuGame.Screens.Play;
+using osu.Game.EzOsuGame.Screens.Ranking;
 using osu.Game.Graphics;
 using osu.Game.Graphics.Containers;
 using osu.Game.Input.Bindings;
@@ -21,8 +22,8 @@ using osu.Game.Scoring;
 using osu.Game.Screens.Play.HUD;
 using osu.Game.Screens.Play.Leaderboards;
 using osu.Game.Screens.Play.PlayerSettings;
-using osu.Game.Screens.Ranking;
 using osu.Game.Screens.Ranking.Expanded;
+using osu.Game.Screens.RankingV2;
 using osu.Game.Skinning;
 using osu.Game.Users;
 
@@ -146,7 +147,7 @@ namespace osu.Game.Screens.Play
                             return;
 
                         ValidForResume = false;
-                        this.Push(new SoloResultsScreen(Score.ScoreInfo));
+                        this.Push(CreateResults(Score.ScoreInfo));
                     }
                 }
             });
@@ -166,12 +167,20 @@ namespace osu.Game.Screens.Play
         // Don't re-import replay scores as they're already present in the database.
         protected override Task ImportScore(Score score) => Task.CompletedTask;
 
-        protected override ResultsScreen CreateResults(ScoreInfo score) => new SoloResultsScreen(score)
+        protected override IOsuScreen CreateResults(ScoreInfo score)
         {
-            // Only show the relevant button otherwise things look silly.
-            AllowWatchingReplay = !isAutoplayPlayback,
-            AllowRetry = isAutoplayPlayback,
-        };
+            var results = EzResultsScreenFactory.Create(
+                score,
+                UseResultsV2.Value,
+                ResultsPageType,
+                canRetry: isAutoplayPlayback,
+                allowWatchingReplay: !isAutoplayPlayback);
+
+            if (!score.User.IsBot && results is SoloResultsScreenV2 v2 && results is not EzSoloResultsScreenV2)
+                v2.StartAnimating();
+
+            return results;
+        }
 
         public bool OnPressed(KeyBindingPressEvent<GlobalAction> e)
         {

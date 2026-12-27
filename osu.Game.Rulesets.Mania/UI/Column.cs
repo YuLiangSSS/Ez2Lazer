@@ -23,7 +23,7 @@ using osu.Game.Rulesets.Mania.EzMania;
 using osu.Game.Rulesets.Mania.EzMania.Audio;
 using osu.Game.Rulesets.Mania.EzMania.Diagnostics;
 using osu.Game.Rulesets.Mania.EzMania.Helper;
-using osu.Game.Rulesets.Mania.EzMania.Input;
+using osu.Game.Rulesets.Mania.EzMania.Mods.LAsMods;
 using osu.Game.Rulesets.Mania.EzMania.ReplayJudge;
 using osu.Game.Rulesets.Mania.EzMania.ReplayJudge.Mappings;
 using osu.Game.Rulesets.Mania.Objects;
@@ -32,7 +32,6 @@ using osu.Game.Rulesets.Mania.Skinning;
 using osu.Game.Rulesets.Mania.UI.Components;
 using osu.Game.Rulesets.Objects;
 using osu.Game.Rulesets.Objects.Drawables;
-using osu.Game.Rulesets.Scoring;
 using osu.Game.Rulesets.UI;
 using osu.Game.Rulesets.UI.Scrolling;
 using osu.Game.Skinning;
@@ -118,6 +117,9 @@ namespace osu.Game.Rulesets.Mania.UI
         [Resolved]
         private EzLocalTextureFactory ezFactory { get; set; } = null!;
 
+        [Resolved]
+        private EzResourceStore ezResources { get; set; } = null!;
+
         // 保留备用，以后有精力对比一下全局注入和列级缓存的差异
         // [Cached(Type = typeof(IEzSkinInfo))]
         // private readonly EzSkinInfo ezSkinInfo = new EzSkinInfo();
@@ -128,13 +130,6 @@ namespace osu.Game.Rulesets.Mania.UI
         private DrawableManiaRuleset? drawableRuleset { get; set; }
 
         internal ManiaLaneController LaneController { get; private set; } = null!;
-
-        private double pressHistoryRetentionMs = 120_000;
-
-        // 环形缓冲，避免在高 KPS 下占用过多内存。4096 个按键记录在 120s 内的 KPS 为 34.1，足够覆盖绝大多数情况。
-        private readonly RingBufferPressTimes pressTimes = new RingBufferPressTimes(4096);
-
-        internal IReadOnlyList<double> PressTimes => pressTimes;
 
         internal bool TryGetBmsRoute(DrawableNote note, out BmsJudgeModeJudgement.BmsRouteState route)
         {
@@ -281,8 +276,7 @@ namespace osu.Game.Rulesets.Mania.UI
             visualAlpha = alpha;
             HitObjectArea.Alpha = alpha;
 
-            if (keyArea != null)
-                keyArea.Alpha = alpha;
+            keyArea?.Alpha = alpha;
 
             BackgroundContainer.Alpha = alpha;
             TopLevelContainer.Alpha = alpha;
@@ -538,6 +532,14 @@ namespace osu.Game.Rulesets.Mania.UI
             if (!result.IsHit || !judgedObject.DisplayResult || !DisplayJudgements.Value)
                 return;
 
+            if (judgedObject.HitObject is ManiaModBombDrop.BombNote bombNote)
+            {
+                var bombExplosion = new BombDropHitExplosion(ezResources, bombNote.Style);
+                bombExplosion.Animate(result);
+                HitObjectArea.Explosions.Add(bombExplosion);
+                return;
+            }
+
             // 不用 setup 委托：`Apply` 只是记录 Result，而 `PrepareForUse`（真正读它的地方）在下一帧 Update 才跑，
             // 所以拿到实例后再赋值等价，且省掉每次判定一个捕获 result 的闭包。
             var explosion = hitExplosionPool.Get();
@@ -626,16 +628,8 @@ namespace osu.Game.Rulesets.Mania.UI
 
             InputAudioLatencyTracker.Instance?.RecordColumnPress(Index);
 
-            // 按键历史是 Ez 被动 miss stored TimeOffset 的输入（ManiaDrawableMissTiming → Session parity），
-            // 保留时长也由判定窗口算出，属生产数据；只有计数埋点受 ManiaJudgeHotPathTrace.Enabled 控制。
-            pressTimes.Add(time);
-            pressTimes.Trim(time - pressHistoryRetentionMs);
-
             if (ManiaJudgeHotPathTrace.Enabled)
-            {
-                ManiaJudgeHotPathTrace.RecordPressTimesCount(pressTimes.Count);
                 ManiaJudgeHotPathTrace.RecordColumnOnPressed();
-            }
 
             // 取样必须先于路由判定：判定一落地，本次 note 即为「已判定」，触发源会改取「下一颗」或回退到
             // 「上一个已判定对象」，后者会把上一颗的键音再触发一次（同名键音被发声池打断后从头重播）。
@@ -655,7 +649,12 @@ namespace osu.Game.Rulesets.Mania.UI
                 var entry = LaneController.SelectPressEntry(time, precedence);
 
                 if (entry != null)
-                    applyRoutedPress(entry.RoutedObject, time, e);
+                {
+                    if (!applyRoutedPress(entry.RoutedObject, time, e) && drawableRuleset.JudgementRound is { EmptyPoorEnabled: true })
+                        drawableRuleset.ApplyBmsEmptyPoor(time);
+                }
+                else if (drawableRuleset.JudgementRound is { EmptyPoorEnabled: true })
+                    drawableRuleset.ApplyBmsEmptyPoor(time);
             }
 
             return false;
@@ -707,21 +706,6 @@ namespace osu.Game.Rulesets.Mania.UI
             configuredMissCollectionJudgeMode = judgeMode;
             double overallDifficulty = drawableRuleset?.Beatmap.Difficulty.OverallDifficulty ?? 5;
             LaneController.ConfigureMissCollection(judgeMode, overallDifficulty);
-            pressHistoryRetentionMs = computePressHistoryRetentionMs(judgeMode, overallDifficulty);
-        }
-
-        private static double computePressHistoryRetentionMs(EzEnumJudgeMode judgeMode, double overallDifficulty)
-        {
-            var helper = new JudgeModeHelper(judgeMode) { OverallDifficulty = overallDifficulty };
-            double early = helper.WindowFor(HitResult.Miss, true);
-            double late = helper.WindowFor(HitResult.Miss, false);
-
-            if (JudgeModeHelper.IsBMSJudgeMode(judgeMode))
-                BmsJudgeModeJudgement.ExpandMissCollectionWindows(helper, 1, ref early, ref late);
-
-            // Keep enough history for nearest-press miss offset (several miss windows + margin).
-            // Avoid the old 120s floor which retained ~2 minutes of presses per column at high KPS.
-            return Math.Max(15_000, (early + late) * 8 + 5_000);
         }
 
         public override bool ReceivePositionalInputAt(Vector2 screenSpacePos)

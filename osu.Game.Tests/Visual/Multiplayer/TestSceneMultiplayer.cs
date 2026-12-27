@@ -21,6 +21,7 @@ using osu.Game.Beatmaps;
 using osu.Game.Configuration;
 using osu.Game.Database;
 using osu.Game.Graphics.UserInterface;
+using osu.Game.Online;
 using osu.Game.Online.API;
 using osu.Game.Online.API.Requests.Responses;
 using osu.Game.Online.Multiplayer;
@@ -41,7 +42,6 @@ using osu.Game.Screens.OnlinePlay.Multiplayer.Match;
 using osu.Game.Screens.OnlinePlay.Multiplayer.Match.Playlist;
 using osu.Game.Screens.OnlinePlay.Multiplayer.Spectate;
 using osu.Game.Screens.Play;
-using osu.Game.Screens.Ranking;
 using osu.Game.Screens.Spectate;
 using osu.Game.Tests.Resources;
 using osuTK.Input;
@@ -68,6 +68,8 @@ namespace osu.Game.Tests.Visual.Multiplayer
 
             Dependencies.Cache(rulesets = new RealmRulesetStore(Realm));
             Dependencies.Cache(beatmaps = new BeatmapManager(LocalStorage, Realm, API, audio, Resources, host, Beatmap.Default));
+            // Avoid hitting the shared runner's live BeatmapModelDownloader during offline multiplayer tests.
+            Dependencies.CacheAs<BeatmapModelDownloader>(new NoOpBeatmapModelDownloader(beatmaps, API));
             Dependencies.CacheAs(beatmapStore = new RealmDetachedBeatmapStore());
             Dependencies.Cache(Realm);
 
@@ -425,6 +427,32 @@ namespace osu.Game.Tests.Visual.Multiplayer
 
         [Test]
         [FlakyTest] // See above
+        public void TestPlayerLoaderBackButtonDisabled()
+        {
+            createRoom(() =>
+            {
+                return new Room
+                {
+                    Name = "Test Room",
+                    Playlist =
+                    [
+                        new PlaylistItem(beatmaps.GetWorkingBeatmap(importedSet.Beatmaps.First(b => b.Ruleset.OnlineID == 0)).BeatmapInfo)
+                        {
+                            RulesetID = new OsuRuleset().RulesetInfo.OnlineID
+                        }
+                    ]
+                };
+            });
+
+            pressReadyButton();
+
+            AddStep("start match externally", () => MultiplayerClient.StartMatch().WaitSafely());
+
+            AddUntilStep("wait for player loader with back disabled", () => Stack.CurrentScreen is MultiplayerPlayerLoader && !ScreenFooter.BackButton.Enabled.Value);
+        }
+
+        [Test]
+        [FlakyTest] // See above
         public void TestPlayStartsWithCorrectBeatmapWhileAtSongSelect()
         {
             PlaylistItem? item = null;
@@ -586,6 +614,7 @@ namespace osu.Game.Tests.Visual.Multiplayer
             });
 
             AddStep("delete beatmap", () => beatmaps.Delete(importedSet));
+            AddUntilStep("wait for beatmap unavailable", () => MultiplayerClient.LocalUser?.BeatmapAvailability.State == DownloadState.NotDownloaded);
 
             AddStep("join other user (ready, host)", () =>
             {
@@ -692,11 +721,11 @@ namespace osu.Game.Tests.Visual.Multiplayer
                 AddUntilStep($"wait for time > {i}", () => this.ChildrenOfType<GameplayClockContainer>().SingleOrDefault()?.CurrentTime > time);
             }
 
-            AddUntilStep("wait for results", () => Stack.CurrentScreen is ResultsScreen);
+            AddUntilStep("wait for results", () => ResultsScreenTestHelper.IsResultsScreen(Stack.CurrentScreen));
 
             AddAssert("check is fail", () =>
             {
-                var scoreInfo = ((ResultsScreen)Stack.CurrentScreen).Score;
+                var scoreInfo = ResultsScreenTestHelper.GetScore(Stack.CurrentScreen);
 
                 return scoreInfo?.Passed == false && scoreInfo.Rank == ScoreRank.F;
             });
@@ -1079,7 +1108,7 @@ namespace osu.Game.Tests.Visual.Multiplayer
                 AddUntilStep($"wait for time > {i}", () => this.ChildrenOfType<GameplayClockContainer>().SingleOrDefault()?.CurrentTime > time);
             }
 
-            AddUntilStep("wait for results", () => Stack.CurrentScreen is ResultsScreen);
+            AddUntilStep("wait for results", () => ResultsScreenTestHelper.IsResultsScreen(Stack.CurrentScreen));
 
             AddAssert("global beatmap still matches first playlist item", () => Beatmap.Value.BeatmapInfo.OnlineID, () => Is.EqualTo(MultiplayerClient.ClientRoom!.Playlist[0].BeatmapID));
             AddStep("return to match", () => Stack.Exit());
@@ -1271,6 +1300,18 @@ namespace osu.Game.Tests.Visual.Multiplayer
 
             if (rulesets.IsNotNull())
                 rulesets.Dispose();
+        }
+
+        private sealed class NoOpBeatmapModelDownloader : BeatmapModelDownloader
+        {
+            public NoOpBeatmapModelDownloader(BeatmapManager beatmapImporter, IAPIProvider api)
+                : base(beatmapImporter, api)
+            {
+            }
+
+            public override void Download(IBeatmapSetInfo model, bool isAutomaticDownload = false, bool? noVideoOverride = null)
+            {
+            }
         }
     }
 }

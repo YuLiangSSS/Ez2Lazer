@@ -6,16 +6,15 @@
 using System.Collections.Generic;
 using System.Linq;
 using osu.Framework.Allocation;
-using osu.Framework.Development;
 using osu.Framework.Graphics;
 using osu.Framework.Graphics.Containers;
 using osu.Framework.Graphics.Shaders;
-using osu.Framework.Utils;
-using osu.Game.Screens.Menu;
 using osu.Framework.Screens;
 using osu.Framework.Threading;
+using osu.Framework.Utils;
 using osu.Game.Configuration;
 using osu.Game.Graphics.UserInterface;
+using osu.Game.Screens.Menu;
 using osu.Game.Seasonal;
 using IntroSequence = osu.Game.Configuration.IntroSequence;
 
@@ -32,6 +31,8 @@ namespace osu.Game.Screens
         private ShaderPrecompiler precompiler;
 
         private IntroSequence introSequence;
+        private bool festiveTheming;
+
         private LoadingSpinner spinner;
         private ScheduledDelegate spinnerShow;
 
@@ -41,7 +42,7 @@ namespace osu.Game.Screens
         {
             // Headless tests run too fast to load non-circles intros correctly.
             // They will hit the "audio can't play" notification and cause random test failures.
-            if (SeasonalUIConfig.ENABLED && !DebugUtils.IsNUnitRunning)
+            if (festiveTheming && SeasonalUIConfig.Enabled)
                 return new IntroChristmas(createMainMenu);
 
             if (introSequence == IntroSequence.Random)
@@ -109,6 +110,7 @@ namespace osu.Game.Screens
         private void load(OsuConfigManager config)
         {
             introSequence = config.Get<IntroSequence>(OsuSetting.IntroSequence);
+            festiveTheming = config.Get<bool>(OsuSetting.FestiveTheming);
         }
 
         /// <summary>
@@ -121,7 +123,7 @@ namespace osu.Game.Screens
             public bool FinishedCompiling { get; private set; }
 
             [BackgroundDependencyLoader]
-            private void load(ShaderManager manager)
+            private void load(ShaderManager manager, OsuConfigManager config)
             {
                 loadTargets.Add(manager.Load(VertexShaderDescriptor.TEXTURE_2, FragmentShaderDescriptor.TEXTURE));
                 loadTargets.Add(manager.Load(VertexShaderDescriptor.TEXTURE_2, FragmentShaderDescriptor.BLUR));
@@ -140,7 +142,9 @@ namespace osu.Game.Screens
 
                 // Ruleset local shader usage (should probably move somewhere else).
                 loadTargets.Add(manager.Load(VertexShaderDescriptor.TEXTURE_2, @"SpinnerGlow"));
-                loadTargets.Add(manager.Load(@"CursorTrail", FragmentShaderDescriptor.TEXTURE));
+
+                if (config.Get<string>(OsuSetting.Ruleset) == "osu")
+                    loadTargets.Add(manager.Load(@"CursorTrail", FragmentShaderDescriptor.TEXTURE));
             }
 
             protected virtual bool AllLoaded => loadTargets.All(s => s.IsLoaded);

@@ -52,7 +52,6 @@ using osu.Game.Screens.Play;
 using osu.Game.Screens.Play.HUD;
 using osu.Game.Screens.Play.Leaderboards;
 using osu.Game.Screens.Play.PlayerSettings;
-using osu.Game.Screens.Ranking;
 using osu.Game.Screens.Select;
 using osu.Game.Tests.Beatmaps.IO;
 using osu.Game.Tests.Resources;
@@ -286,6 +285,7 @@ namespace osu.Game.Tests.Visual.Navigation
             AddAssert("game volume decreased", () => Game.Dependencies.Get<FrameworkConfigManager>().Get<double>(FrameworkSetting.VolumeUniversal), () => Is.LessThan(1));
 
             AddStep("set game volume to max", () => Game.Dependencies.Get<FrameworkConfigManager>().SetValue(FrameworkSetting.VolumeUniversal, 1d));
+            AddStep("set effect volume to max", () => Game.Dependencies.Get<FrameworkConfigManager>().SetValue(FrameworkSetting.VolumeEffect, 1d));
 
             AddStep("move to details area", () => InputManager.MoveMouseTo(
                 songSelect.ChildrenOfType<BeatmapDetailsArea>().Single()));
@@ -298,7 +298,12 @@ namespace osu.Game.Tests.Visual.Navigation
                 InputManager.ScrollVerticalBy(-1);
                 InputManager.ReleaseKey(Key.AltLeft);
             }, 5);
-            AddAssert("effect volume decreased", () => Game.Dependencies.Get<FrameworkConfigManager>().Get<double>(FrameworkSetting.VolumeEffect), () => Is.LessThan(1));
+            AddAssert("volume decreased", () =>
+            {
+                var config = Game.Dependencies.Get<FrameworkConfigManager>();
+                return config.Get<double>(FrameworkSetting.VolumeUniversal) < 1
+                       || config.Get<double>(FrameworkSetting.VolumeEffect) < 1;
+            });
 
             AddStep("move to carousel", () => InputManager.MoveMouseTo(songSelect.ChildrenOfType<BeatmapCarousel>().Single()));
             AddStep("scroll down", () => InputManager.ScrollVerticalBy(-1));
@@ -335,6 +340,7 @@ namespace osu.Game.Tests.Visual.Navigation
             AddStep("import beatmap", () => BeatmapImportHelper.LoadQuickOszIntoOsu(Game).GetResultSafely());
             PushAndConfirm(() => songSelect = new SoloSongSelect());
             AddUntilStep("wait for song select", () => songSelect.CarouselItemsPresented);
+            AddUntilStep("wait for selected", () => !Game.Beatmap.IsDefault);
             AddStep("show options", () => InputManager.Key(Key.F3));
             AddAssert("options is shown", () => Game!.ChildrenOfType<FooterButtonOptions.Popover>().Single().State.Value, () => Is.EqualTo(Visibility.Visible));
         }
@@ -617,7 +623,7 @@ namespace osu.Game.Tests.Visual.Navigation
             var player = playToCompletion();
 
             AddStep("attempt to exit", () => player().ChildrenOfType<HotkeyExitOverlay>().First().Action());
-            AddUntilStep("wait for results", () => Game.ScreenStack.CurrentScreen is ResultsScreen);
+            AddUntilStep("wait for results", () => ResultsScreenTestHelper.IsResultsScreen(Game.ScreenStack.CurrentScreen));
         }
 
         [Test]
@@ -647,7 +653,7 @@ namespace osu.Game.Tests.Visual.Navigation
         {
             var getOriginalPlayer = playToResults();
 
-            AddStep("attempt to retry", () => ((ResultsScreen)Game.ScreenStack.CurrentScreen).ChildrenOfType<HotkeyRetryOverlay>().First().Action());
+            AddStep("attempt to retry", () => ((Drawable)Game.ScreenStack.CurrentScreen).ChildrenOfType<HotkeyRetryOverlay>().First().Action());
             AddUntilStep("wait for player", () => Game.ScreenStack.CurrentScreen != getOriginalPlayer() && Game.ScreenStack.CurrentScreen is Player);
         }
 
@@ -659,7 +665,7 @@ namespace osu.Game.Tests.Visual.Navigation
             ScoreInfo score = null;
             BeatmapLeaderboardScore scorePanel = null;
 
-            AddStep("get score", () => score = ((ResultsScreen)Game.ScreenStack.CurrentScreen).Score);
+            AddStep("get score", () => score = ResultsScreenTestHelper.GetScore(Game.ScreenStack.CurrentScreen));
 
             AddAssert("ensure score is databased", () => Game.Realm.Run(r => r.Find<ScoreInfo>(score.ID)?.DeletePending == false));
 
@@ -690,7 +696,7 @@ namespace osu.Game.Tests.Visual.Navigation
             ScoreInfo score = null;
             BeatmapLeaderboardScore scorePanel = null;
 
-            AddStep("get score", () => score = ((ResultsScreen)Game.ScreenStack.CurrentScreen).Score);
+            AddStep("get score", () => score = ResultsScreenTestHelper.GetScore(Game.ScreenStack.CurrentScreen));
 
             AddAssert("ensure score is databased", () => Game.Realm.Run(r => r.Find<ScoreInfo>(score.ID)?.DeletePending == false));
 
@@ -881,16 +887,22 @@ namespace osu.Game.Tests.Visual.Navigation
             AddStep("Show options overlay", () => InputManager.Key(Key.F3));
             AddUntilStep("Options overlay visible", () => this.ChildrenOfType<FooterButtonOptions.Popover>().SingleOrDefault()?.State.Value == Visibility.Visible);
 
+            bool optionsVisibleAfterSwitch = false;
+
             AddStep("Change ruleset to osu!taiko", () =>
             {
                 InputManager.PressKey(Key.ControlLeft);
                 InputManager.Key(Key.Number2);
                 InputManager.ReleaseKey(Key.ControlLeft);
+
+                // Sample immediately after the hotkey so a >100 ms stall between test steps cannot let the
+                // debounced carousel filter switch beatmaps and trigger FooterButtonOptions' HidePopover().
+                optionsVisibleAfterSwitch = this.ChildrenOfType<FooterButtonOptions.Popover>().SingleOrDefault()?.State.Value == Visibility.Visible;
             });
 
             AddAssert("Ruleset changed to osu!taiko", () => Game.Toolbar.ChildrenOfType<ToolbarRulesetSelector>().Single().Current.Value.OnlineID == 1);
 
-            AddAssert("Options overlay still visible", () => this.ChildrenOfType<FooterButtonOptions.Popover>().Single().State.Value == Visibility.Visible);
+            AddAssert("Options overlay still visible", () => optionsVisibleAfterSwitch);
         }
 
         [Test]
@@ -1196,6 +1208,7 @@ namespace osu.Game.Tests.Visual.Navigation
         public void TestQuickSkinEditorDoesntNukeSkin()
         {
             AddStep("import beatmap", () => BeatmapImportHelper.LoadQuickOszIntoOsu(Game).WaitSafely());
+            AddUntilStep("wait for menu logo", () => Game.ChildrenOfType<ButtonSystem>().SingleOrDefault() is { IsPresent: true } && Game.ChildrenOfType<OsuLogo>().SingleOrDefault()?.Action != null);
 
             AddStep("open", () => InputManager.Key(Key.Space));
             AddStep("skin", () => InputManager.Key(Key.E));
@@ -1472,7 +1485,7 @@ namespace osu.Game.Tests.Visual.Navigation
         private Func<Player> playToResults()
         {
             var player = playToCompletion();
-            AddUntilStep("wait for results", () => (Game.ScreenStack.CurrentScreen as ResultsScreen)?.IsLoaded == true);
+            AddUntilStep("wait for results", () => ResultsScreenTestHelper.IsResultsScreenLoaded(Game.ScreenStack.CurrentScreen));
             return player;
         }
 

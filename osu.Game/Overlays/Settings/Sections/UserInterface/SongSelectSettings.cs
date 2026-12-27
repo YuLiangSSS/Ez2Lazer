@@ -48,6 +48,22 @@ namespace osu.Game.Overlays.Settings.Sections.UserInterface
                 {
                     Keywords = new[] { "sort", "ascending", "descending", "order" },
                 },
+                new SettingsItemV2(new FormCheckBox
+                {
+                    Caption = EzSettingsStrings.SONG_SELECT_USE_EZ_PANEL_COLOURS,
+                    Current = ezConfig.GetBindable<bool>(Ez2Setting.SongSelectUseEzPanelColours),
+                })
+                {
+                    Keywords = new[] { "song select", "panel", "colour", "color", "配色", "Ez2Lazer" },
+                },
+                new SettingsItemV2(new FormCheckBox
+                {
+                    Caption = EzSongSelectStrings.PREVENT_ESCAPE_SEARCH_CLEAR,
+                    Current = ezConfig.GetBindable<bool>(Ez2Setting.SongSelectPreventEscapeSearchClear),
+                })
+                {
+                    Keywords = new[] { "escape", "esc", "search", "clear" },
+                },
                 new SettingsItemV2(new FormEnumDropdown<RandomSelectAlgorithm>
                 {
                     Caption = UserInterfaceStrings.RandomSelectionAlgorithm,

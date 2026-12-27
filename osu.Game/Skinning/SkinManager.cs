@@ -272,8 +272,10 @@ namespace osu.Game.Skinning
                     skins.Add(s);
             });
 
-            return skins;
+            return DistinctSkins(skins);
         }
+
+        internal static List<Live<SkinInfo>> DistinctSkins(IEnumerable<Live<SkinInfo>> skins) => skins.Distinct().ToList();
 
         public void SelectRandomSkin()
         {
@@ -692,6 +694,9 @@ namespace osu.Game.Skinning
 
         public void ReloadCurrentLegacyFolderSkinIfActive()
         {
+            if (CurrentSkinInfo.Disabled)
+                return;
+
             CurrentSkinInfo.Value.PerformRead(skinInfo =>
             {
                 if (!EzLegacySkinFolders.TryGetDirectory(skinInfo, out _))
@@ -732,7 +737,7 @@ namespace osu.Game.Skinning
             RetroSkin = GetSkin(RetroSkinInfo.Value);
 
             if (previous != null && !ReferenceEquals(previous, RetroSkin)
-                && previous != trianglesSkin && previous != argonSkin && previous != DefaultClassicSkin)
+                                 && previous != trianglesSkin && previous != argonSkin && previous != DefaultClassicSkin)
                 previous.Dispose();
         }
 
@@ -862,7 +867,7 @@ namespace osu.Game.Skinning
                 legacyFolderWatcher.Deleted += (_, _) => queueLegacyFolderRefresh();
                 legacyFolderWatcher.Renamed += (_, _) => queueLegacyFolderRefresh();
                 legacyFolderWatcher.Changed += (_, _) => queueLegacyFolderRefresh();
-                legacyFolderWatcher.Error += (_, args) => Logger.Error(args.GetException(), "传统皮肤目录监视中断，可以在设置里重扫。");
+                legacyFolderWatcher.Error += (_, _) => Logger.Log(EzSkinStrings.LEGACY_SKIN_FOLDER_WATCH_INTERRUPTED, LoggingTarget.Runtime, LogLevel.Important);
                 legacyFolderWatcher.EnableRaisingEvents = true;
             }
             catch (Exception e)

@@ -16,7 +16,6 @@ using osu.Game.Beatmaps;
 using osu.Game.Beatmaps.Drawables;
 using osu.Game.Configuration;
 using osu.Game.EzOsuGame.Analysis;
-using osu.Game.EzOsuGame.Beatmaps;
 using osu.Game.EzOsuGame.UI;
 using osu.Game.EzOsuGame.UserInterface;
 using osu.Game.Graphics;
@@ -28,6 +27,7 @@ using osu.Game.Online.Chat;
 using osu.Game.Overlays;
 using osu.Game.Rulesets;
 using osu.Game.Rulesets.Mods;
+using osu.Game.Rulesets.UI;
 using osuTK;
 using osuTK.Graphics;
 
@@ -77,6 +77,9 @@ namespace osu.Game.Screens.Select
             // Mirrors the live difficulty; re-binding the cache's shared bindable per update would stack handlers.
             private readonly Bindable<StarDifficulty> liveDifficulty = new Bindable<StarDifficulty>();
 
+            private readonly Container? difficultyNameLineHost;
+            private readonly BeatmapSetOnlineStatusPill? statusPill;
+
             protected override void Dispose(bool isDisposing)
             {
                 base.Dispose(isDisposing);
@@ -85,8 +88,10 @@ namespace osu.Game.Screens.Select
                     liveDifficulty.UnbindAll();
             }
 
-            public DifficultyDisplay()
+            public DifficultyDisplay(Container? difficultyNameLineHost = null, BeatmapSetOnlineStatusPill? statusPill = null)
             {
+                this.difficultyNameLineHost = difficultyNameLineHost;
+                this.statusPill = statusPill;
                 RelativeSizeAxes = Axes.X;
                 AutoSizeAxes = Axes.Y;
             }
@@ -97,6 +102,52 @@ namespace osu.Game.Screens.Select
                 Masking = true;
                 CornerRadius = CORNER_RADIUS;
                 Shear = OsuGame.SHEAR;
+
+                nameLine = new FillFlowContainer
+                {
+                    RelativeSizeAxes = Axes.X,
+                    AutoSizeAxes = Axes.Y,
+                    Direction = FillDirection.Horizontal,
+                    Margin = new MarginPadding { Bottom = 2f },
+                    Children = new Drawable[]
+                    {
+                        difficultyText = new TruncatingSpriteText
+                        {
+                            Anchor = Anchor.BottomLeft,
+                            Origin = Anchor.BottomLeft,
+                            Font = OsuFont.Style.Body.With(weight: FontWeight.SemiBold),
+                        },
+                        mappedByText = new OsuSpriteText
+                        {
+                            Anchor = Anchor.BottomLeft,
+                            Origin = Anchor.BottomLeft,
+                            Text = " by ",
+                            Font = OsuFont.Style.Body,
+                        },
+                        mapperLink = new MapperLinkContainer
+                        {
+                            AutoSizeAxes = Axes.Both,
+                            Anchor = Anchor.BottomLeft,
+                            Origin = Anchor.BottomLeft,
+                            Child = mapperText = new TruncatingSpriteText
+                            {
+                                Shadow = true,
+                                Font = OsuFont.Style.Body.With(weight: FontWeight.SemiBold),
+                            },
+                        },
+                    },
+                };
+
+                if (difficultyNameLineHost != null)
+                    difficultyNameLineHost.Child = nameLine;
+
+                Drawable nameOrMode = difficultyNameLineHost == null
+                    ? nameLine
+                    : new EzManiaModeFlow
+                    {
+                        Anchor = Anchor.CentreLeft,
+                        Origin = Anchor.CentreLeft,
+                    };
 
                 InternalChildren = new Drawable[]
                 {
@@ -121,6 +172,8 @@ namespace osu.Game.Screens.Select
                                 {
                                     new Dimension(GridSizeMode.AutoSize),
                                     new Dimension(GridSizeMode.Absolute, 6),
+                                    new Dimension(GridSizeMode.AutoSize),
+                                    new Dimension(GridSizeMode.Absolute, 6),
                                     new Dimension(),
                                     new Dimension(GridSizeMode.AutoSize),
                                     new Dimension(GridSizeMode.Absolute, 6),
@@ -130,48 +183,15 @@ namespace osu.Game.Screens.Select
                                 {
                                     new[]
                                     {
+                                        statusPill != null ? statusPill : Empty(),
+                                        Empty(),
                                         dualDifficultyDisplay = new EzDualDifficultyDisplay(animated: true)
                                         {
                                             Anchor = Anchor.CentreLeft,
                                             Origin = Anchor.CentreLeft,
                                         },
                                         Empty(),
-                                        nameLine = new FillFlowContainer
-                                        {
-                                            Anchor = Anchor.CentreLeft,
-                                            Origin = Anchor.CentreLeft,
-                                            RelativeSizeAxes = Axes.X,
-                                            AutoSizeAxes = Axes.Y,
-                                            Direction = FillDirection.Horizontal,
-                                            Margin = new MarginPadding { Bottom = 2f },
-                                            Children = new Drawable[]
-                                            {
-                                                difficultyText = new TruncatingSpriteText
-                                                {
-                                                    Anchor = Anchor.BottomLeft,
-                                                    Origin = Anchor.BottomLeft,
-                                                    Font = OsuFont.Style.Body.With(weight: FontWeight.SemiBold),
-                                                },
-                                                mappedByText = new OsuSpriteText
-                                                {
-                                                    Anchor = Anchor.BottomLeft,
-                                                    Origin = Anchor.BottomLeft,
-                                                    Text = " mapped by ",
-                                                    Font = OsuFont.Style.Body,
-                                                },
-                                                mapperLink = new MapperLinkContainer
-                                                {
-                                                    AutoSizeAxes = Axes.Both,
-                                                    Anchor = Anchor.BottomLeft,
-                                                    Origin = Anchor.BottomLeft,
-                                                    Child = mapperText = new TruncatingSpriteText
-                                                    {
-                                                        Shadow = true,
-                                                        Font = OsuFont.Style.Body.With(weight: FontWeight.SemiBold),
-                                                    },
-                                                },
-                                            },
-                                        },
+                                        nameOrMode,
                                         spreadDisplay = new SpreadDisplay
                                         {
                                             Anchor = Anchor.CentreLeft,
@@ -273,16 +293,16 @@ namespace osu.Game.Screens.Select
                     settingChangeTracker?.Dispose();
 
                     if (!isInitialBinding)
-                        updateDifficultyStatistics();
+                        Scheduler.AddOnce(updateDisplay);
 
                     if (m.NewValue.Any())
                     {
                         settingChangeTracker = new ModSettingChangeTracker(m.NewValue);
-                        settingChangeTracker.SettingChanged += _ => updateDifficultyStatistics();
+                        settingChangeTracker.SettingChanged += _ => Scheduler.AddOnce(updateDisplay);
                     }
                 }, true);
 
-                liveDifficulty.BindValueChanged(d => applyOfficialPerformance(d.NewValue));
+                liveDifficulty.BindValueChanged(d => applyOfficialPerformance(d.NewValue), true);
 
                 updateDisplay();
             }
@@ -298,15 +318,16 @@ namespace osu.Game.Screens.Select
                 if (beatmap.IsDefault)
                 {
                     ratingAndNameContainer.FadeOut(300, Easing.OutQuint);
+                    difficultyNameLineHost?.FadeOut(300, Easing.OutQuint);
                     countStatisticsDisplay.FadeOut(300, Easing.OutQuint);
                     spreadDisplay.Beatmap.Value = null;
-                    spreadDisplay.StarDifficulty.UnbindAll();
                     dualDifficultyDisplay.ResetSunnySR();
                     dualDifficultyDisplay.ApplyPerformance(null);
                 }
                 else
                 {
                     ratingAndNameContainer.FadeIn(300, Easing.OutQuint);
+                    difficultyNameLineHost?.FadeIn(300, Easing.OutQuint);
                     difficultyText.Text = beatmap.Value.BeatmapInfo.DifficultyName;
                     mapperLink.Action = () => linkHandler?.HandleLink(new LinkDetails(LinkAction.OpenUserProfile, beatmap.Value.Metadata.Author));
                     mapperText.Text = beatmap.Value.Metadata.Author.Username;
@@ -317,17 +338,12 @@ namespace osu.Game.Screens.Select
                 }
 
                 // The pp pill follows the same live calculation as the official star pill.
-                var difficultyBindable = (Bindable<StarDifficulty>)difficultyCache.GetBindableDifficulty(beatmap.Value.BeatmapInfo, cancellationSource.Token, SongSelect.DIFFICULTY_CALCULATION_DEBOUNCE);
+                var difficultyBindable =
+                    (Bindable<StarDifficulty>)difficultyCache.GetBindableDifficulty(beatmap.Value.BeatmapInfo, cancellationSource.Token, SongSelect.DIFFICULTY_CALCULATION_DEBOUNCE);
                 dualDifficultyDisplay.Official.Current = difficultyBindable;
 
                 liveDifficulty.UnbindAll();
                 liveDifficulty.BindTo(difficultyBindable);
-
-                if (!beatmap.IsDefault)
-                {
-                    spreadDisplay.StarDifficulty.UnbindAll();
-                    spreadDisplay.StarDifficulty.BindTo(dualDifficultyDisplay.Official.Current);
-                }
 
                 updateCountStatistics(cancellationSource.Token);
                 updateDifficultyStatistics();
@@ -393,29 +409,43 @@ namespace osu.Game.Screens.Select
 
                 Task.Run(() =>
                 {
-                    cancellationToken.ThrowIfCancellationRequested();
-
-                    // 只读消费者：选歌界面的统计展示与难度/分析/预览共用同一次转换。
-                    var playableBeatmap = EzPlayableBeatmapCache.GetShared(selectedBeatmap, selectedRuleset, selectedMods, cancellationToken);
-
-                    cancellationToken.ThrowIfCancellationRequested();
-
-                    var statistics = playableBeatmap.GetStatistics()
-                                                    .Select(s => new StatisticDifficulty.Data(s.Name, s.BarDisplayLength ?? 0, s.BarDisplayLength ?? 0, 1, s.Content))
-                                                    .ToList();
-
-                    Schedule(() =>
+                    try
                     {
-                        if (cancellationToken.IsCancellationRequested)
-                            return;
+                        cancellationToken.ThrowIfCancellationRequested();
 
-                        countStatisticsDisplay.FadeIn(200, Easing.OutQuint);
-                        countStatisticsDisplay.Statistics = statistics;
-                    });
+                        // 只读消费者：选歌界面的统计展示与难度/分析/预览共用同一次转换。
+                        var playableBeatmap = selectedBeatmap.GetSharedPlayableBeatmap(selectedRuleset, selectedMods, cancellationToken);
+
+                        cancellationToken.ThrowIfCancellationRequested();
+
+                        var statistics = playableBeatmap.GetStatistics()
+                                                        .Select(s => new StatisticDifficulty.Data(s.Name, s.BarDisplayLength ?? 0, s.BarDisplayLength ?? 0, 1, s.Content))
+                                                        .ToList();
+
+                        Schedule(() =>
+                        {
+                            if (cancellationToken.IsCancellationRequested)
+                                return;
+
+                            countStatisticsDisplay.FadeIn(200, Easing.OutQuint);
+                            countStatisticsDisplay.Statistics = statistics;
+                        });
+                    }
+                    catch (BeatmapInvalidForRulesetException)
+                    {
+                        Schedule(() =>
+                        {
+                            if (cancellationToken.IsCancellationRequested)
+                                return;
+
+                            countStatisticsDisplay.Statistics = Array.Empty<StatisticDifficulty.Data>();
+                            countStatisticsDisplay.FadeOut(300, Easing.OutQuint);
+                        });
+                    }
                 }, cancellationToken);
             }
 
-            private void updateDifficultyStatistics() => Scheduler.AddOnce(() =>
+            private void updateDifficultyStatistics()
             {
                 if (beatmap.IsDefault || ruleset.Value == null)
                 {
@@ -427,7 +457,7 @@ namespace osu.Game.Screens.Select
 
                 var displayAttributes = rulesetInstance.GetBeatmapAttributesForDisplay(beatmap.Value.BeatmapInfo, mods.Value).ToList();
                 difficultyStatisticsDisplay.Statistics = displayAttributes.Select(a => new StatisticDifficulty.Data(a)).ToList();
-            });
+            }
 
             protected override void Update()
             {
@@ -440,7 +470,6 @@ namespace osu.Game.Screens.Select
 
                 difficultyText.Colour = col;
                 mappedByText.Colour = Colour4.WhiteSmoke;
-                spreadDisplay.Current.Colour = starRatingDisplay.DisplayedDifficultyColour;
                 countStatisticsDisplay.AccentColour = col;
                 difficultyStatisticsDisplay.AccentColour = col;
             }
